@@ -1,6 +1,6 @@
 [project]
 name = "footage-finder"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local AI search for a large photo and video library"
 requires-python = ">=3.11"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
 ]
 [project.optional-dependencies]
 dev = ["pytest"]
+app = ["pywebview>=5"]
 [project.scripts]
 footage = "footage.__main__:main"
 [build-system]

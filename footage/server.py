@@ -20,11 +20,17 @@ from .search import CARD, Search
 STATIC = Path(__file__).parent / "static"
 
 
-def create_app(password=None):
+def create_app(password=None, picker=None):
     offline = config.load()["offline"]
     app = FastAPI(title="Footage Finder", docs_url=None, redoc_url=None)
     con = db.PerThread()
     find = app.state.search = Search(con)
+
+    def warm_up():  # load the search model early, so that the first search is quick
+        if db.get_state(con, "siglip"):
+            find.query("warm up")
+
+    app.state.warm_up = warm_up
     write = threading.RLock()
     decode = threading.BoundedSemaphore(3)
     proxying = threading.Lock()
@@ -304,7 +310,9 @@ def create_app(password=None):
         return r
 
     from .setup import router
-    app.include_router(router(con, write))
+    setup = router(con, write, picker)
+    app.state.runner = setup.runner
+    app.include_router(setup)
 
     @app.exception_handler(sqlite3.OperationalError)
     async def busy(request, e):

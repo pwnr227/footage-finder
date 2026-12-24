@@ -329,7 +329,11 @@ async function setup(p, me) {
     const row = (t, to) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.onclick = () => open(to); $('#list').append(b) };
     if (r.parent !== null) row('‹ Up', r.parent); r.folders.forEach(f => row(f.name, f.path)); $('#list').scrollTop = 0;
   };
-  $('#addf').onclick = () => { pick.showModal(); open('') };
+  $('#addf').onclick = async () => {
+    const r = await api('/api/setup/pick', {}).catch(() => ({ path: null }));     // null: no system dialog here
+    if (r.path === null) { pick.showModal(); return open('') }
+    if (r.path && await act('/folders', { path: r.path })) { if (s.folders.length === 1 && !s.running) act('/start'); toast('Folder added') }
+  };
   $('#path').oninput = () => { $('#use').disabled = !$('#path').value.trim() };
   $('#pathf').onsubmit = e => { e.preventDefault(); open($('#path').value.trim().replace(/^"|"$/g, '')) };
   $('#cancel').onclick = () => pick.close();

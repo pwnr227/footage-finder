@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import config, db, index, models
+from . import config, db, gpu, index, models
 
 SEARCH = {"standard": config.DEFAULTS["siglip"], "best": "google/siglip2-so400m-patch14-384"}
 SPEECH = {"off": "", "standard": "base", "better": "small"}
@@ -19,7 +19,7 @@ class Runner:
     """Runs `footage` commands one after another, without a window, and keeps their output."""
 
     def __init__(self):
-        self.lock, self.thread, self.failed = threading.Lock(), None, None
+        self.lock, self.thread, self.failed, self.proc = threading.Lock(), None, None, None
 
     @property
     def log(self):
@@ -40,14 +40,22 @@ class Runner:
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "FOOTAGE_HOME": str(config.HOME)}
         for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
             env.pop(k, None)  # each command decides for itself; only `setup` goes online
+        for k in [k for k in env if k in ("PYTHONPATH", "PYTHONHOME")]:
+            del env[k]
+        exe = sys.executable.replace("pythonw.exe", "python.exe")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with open(self.log, "w", encoding="utf8") as out:
             for c in commands:
-                p = subprocess.run([sys.executable, "-m", "footage", *c], stdin=subprocess.DEVNULL, stdout=out,
-                                   stderr=subprocess.STDOUT, env=env, creationflags=flags, cwd=Path(__file__).parent.parent)
-                if p.returncode:
+                self.proc = subprocess.Popen([exe, "-X", "utf8", "-u", "-m", "footage", *c], stdin=subprocess.DEVNULL, stdout=out,
+                                             stderr=subprocess.STDOUT, env=env, creationflags=flags, cwd=Path(__file__).parent.parent)
+                if self.proc.wait() and "--gpu" not in c:  # without the graphics card, it's only slower
                     self.failed = "Downloading failed" if c[0] == "setup" else "Indexing stopped because of a problem"
                     return
+
+    def kill(self):
+        """Stop at once. Finished files are already saved, so nothing is lost."""
+        if self.busy() and self.proc:
+            self.proc.kill()
 
     def lines(self, n=60):
         try:
@@ -65,9 +73,9 @@ def local_only(request: Request):
         raise HTTPException(403, "Open Setup on the computer that runs the app")
 
 
-def router(con, write):
+def router(con, write, picker=None):
     api = APIRouter(prefix="/api/setup", dependencies=[Depends(local_only)])
-    runner = Runner()
+    runner = api.runner = Runner()
 
     def missing(cfg):
         """Models that `footage setup` hasn't downloaded yet."""
@@ -102,18 +110,23 @@ def router(con, write):
     @api.get("/computer")
     def computer():
         """Slower checks, so the page asks for these only once."""
-        gpu = None
+        found = None
         try:
             import torch
             if torch.cuda.is_available():
-                gpu = torch.cuda.get_device_name(0)
+                found = torch.cuda.get_device_name(0)
             elif torch.backends.mps.is_available():
-                gpu = "Apple graphics"
+                found = "Apple graphics"
         except Exception:
             pass
         s = models.Story(config.load())
         names = s.installed()
-        return {"gpu": gpu, "ollama": names is not None, "models": names or [], "problem": s.problem()}
+        return {"gpu": found or ((gpu.folder() / "ready").exists() and gpu.card()) or None, "ollama": names is not None, "models": names or [], "problem": s.problem()}
+
+    @api.post("/pick")
+    def pick():
+        """The computer's own folder dialog, when the desktop app provides one."""
+        return {"path": picker() if picker else None}
 
     @api.get("/browse")
     def browse(path: str = ""):
@@ -204,7 +217,7 @@ def router(con, write):
             db.set_state(con, "stop", False)
             db.set_state(con, "progress", None)
             con.commit()
-        runner.start(([["setup"]] if missing(cfg) else []) + [["index"] + (["--retry"] if body.get("retry") else [])])
+        runner.start(([["setup", "--gpu"]] if gpu.wanted() else []) + ([["setup"]] if missing(cfg) else []) + [["index"] + (["--retry"] if body.get("retry") else [])])
         return state()
 
     @api.post("/pause")
