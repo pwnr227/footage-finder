@@ -18,7 +18,8 @@ def main():
     s.add_argument("--port", type=int, default=8420)
     sub.add_parser("mcp", help="run the MCP server on stdio")
     sub.add_parser("status", help="show index progress and unreadable files")
-    sub.add_parser("setup", help="download the models and place names once, so that everything else works offline")
+    u = sub.add_parser("setup", help="download the models and place names once, so that everything else works offline")
+    u.add_argument("--captions", action="store_true", help="only ask Ollama to download the caption model")
     a = p.parse_args()
 
     from . import config
@@ -57,11 +58,18 @@ def main():
         print(f"Open http://{'localhost' if a.host in ('127.0.0.1', '0.0.0.0') else a.host}:{a.port}")
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
     elif a.cmd == "setup":
-        from . import models, places
+        from . import db, models, places
+        if a.captions:
+            models.Story(cfg).pull()
+            return
         for what, get in (("search model", lambda: models.Siglip(cfg["siglip"])), ("audio models", lambda: models.Ears(cfg)),
                           ("face models", models.Faces), ("place names", places.Gazetteer)):
             print(f"Getting the {what}...", flush=True)
             get()
+        con = db.connect()
+        have = db.get_state(con, "downloaded") or [db.get_state(con, "siglip")]
+        db.set_state(con, "downloaded", sorted({x for x in [*have, cfg["siglip"], cfg["whisper"]] if x}))
+        con.commit()
         print("Done. Everything except the optional Ollama model is on this computer.")
     elif a.cmd == "mcp":
         if not cfg["allow_mcp"]:

@@ -21,8 +21,9 @@ class Search:
 
     def _embed(self, text):
         with self.lock:
-            if self.model is None:
-                name = db.get_state(self.con, "siglip") or config.load()["siglip"]
+            name = db.get_state(self.con, "siglip") or config.load()["siglip"]
+            if self.model is None or name != self.name:  # the index can be rebuilt with another model
+                self.name = name
                 self.model = models.Siglip(name, text_only=True)
             return self.model.texts([text])[0]
 
@@ -60,7 +61,7 @@ class Search:
         """{media_id: (score, time, frame_id)} for the best frame of each item."""
         with self.lock:
             vecs, mid, t, fid = self.vecs, self.mid, self.t, self.fid
-        if not len(mid):
+        if not len(mid) or vecs.shape[1] != len(q):
             return {}
         s = np.concatenate([vecs[i:i + 50000].astype(np.float32) @ q for i in range(0, len(mid), 50000)])
         order = np.argsort(-s)

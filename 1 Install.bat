@@ -37,7 +37,7 @@ if errorlevel 1 goto fail
 "%VPY%" -m footage setup || goto fail
 "%VPY%" -c "import torch; print('Graphics card:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NOT FOUND. The app will work, but slowly. Update your NVIDIA driver.')"
 echo.
-echo Installed. Next, drag a small photo folder onto "2 Add photos.bat".
+echo Installed. Next, open "3 Start.bat", and then select Setup to add your photos.
 pause
 exit /b 0
 

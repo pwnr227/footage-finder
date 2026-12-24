@@ -8,6 +8,7 @@ def con(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HOME", tmp_path / "home")
     c = db.connect()
     db.set_state(c, "siglip", "fake")
+    c.commit()
     return c
 
 
@@ -185,3 +186,55 @@ def test_local_only_is_enforced(con, tmp_path):
         (config.HOME / "config.toml").write_text(bad)
         with pytest.raises(SystemExit):
             config.load()
+
+
+def local(app):
+    from fastapi.testclient import TestClient
+    return TestClient(app, client=("127.0.0.1", 5000))
+
+
+def test_setup_folders_and_settings(con, tmp_path):
+    from fastapi.testclient import TestClient
+    from footage import config, db
+    from footage.server import create_app
+    app = create_app()
+    assert TestClient(app).get("/api/setup").status_code == 403  # another device
+    c = local(app)
+    lib = tmp_path / "lib"
+    (lib / "sub").mkdir(parents=True)
+    assert c.post("/api/setup/start", json={}).status_code == 400
+    assert c.post("/api/setup/folders", json={"path": str(tmp_path / "nope")}).status_code == 400
+    assert c.post("/api/setup/folders", json={"path": str(lib / "sub")}).status_code == 200
+    assert [f["path"] for f in c.post("/api/setup/folders", json={"path": str(lib)}).json()["folders"]] == [str(lib)]
+    assert c.post("/api/setup/folders", json={"path": str(lib / "sub")}).status_code == 400
+    assert [f["name"] for f in c.get("/api/setup/browse", params={"path": str(lib)}).json()["folders"]] == ["sub"]
+    s = c.post("/api/setup/settings", json={"search": "best", "describe": "all"}).json()
+    assert s["settings"]["search"] == "best" and s["rebuild"] and config.load()["story_photos"] is True
+    assert c.post("/api/setup/settings", json={"story_model": "x:1b-cloud"}).status_code == 400
+    assert config.load()["story_model"] != "x:1b-cloud"
+    con.execute("INSERT INTO media(path, folder, name, scrub) VALUES(?,?,?,1)", (str(lib / "a.jpg"), str(lib), "a.jpg"))
+    con.commit()
+    assert c.post("/api/setup/folders/remove", json={"path": str(lib)}).json()["counts"]["total"] == 0
+
+
+def test_only_one_indexer(con):
+    from footage import index
+    assert not index.is_running()
+    held = index._claim()
+    assert index.is_running()
+    with pytest.raises(SystemExit):
+        index.run([])
+    held.close()
+    assert not index.is_running()
+
+
+def test_groups_merged_in_the_app_while_indexing(con):
+    from footage.index import People, merge_people
+    a = add(con, "a.jpg", vec=[1, 0])
+    p = People(con, 0.45)
+    e1, e2 = np.array([1, 0, 0], np.float32), np.array([0, 1, 0], np.float32)
+    x, y = p.assign(e1, True), p.assign(e2, True)
+    for pid, e in ((x, e1), (y, e2)):
+        con.execute("INSERT INTO facelist(media_id, person_id, quality, emb) VALUES(?,?,1,?)", (a, pid, e.tobytes()))
+    merge_people(con, y, x)
+    assert p.assign(e2, True) == x

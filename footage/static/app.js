@@ -76,7 +76,8 @@ async function library(p, me) {
       const first = !items.length; items.push(...r.items); total = r.total; done = !r.items.length || items.length >= total;
       if (first) {
         $('#count').textContent = `${total.toLocaleString()} ${total === 1 ? 'item' : 'items'}`;
-        $('#chips').innerHTML = (title ? `<span class="chip">${esc(title)}</span>` : '') + r.filters.map(f => `<span class="chip">${{ person: 'Person', place: 'Place', year: 'Year' }[f.type]}: ${esc(f.value)}</span>`).join('') + (r.filters.length ? '<button class="link" id="lit">Search as plain words instead</button>' : '');
+        $('#chips').innerHTML = (person ? `<span class="who"><input id="pname" value="${title === 'Unnamed person' ? '' : esc(title)}" placeholder="Add a name" aria-label="Name of this person"></span>` : '') + r.filters.map(f => `<span class="chip">${{ person: 'Person', place: 'Place', year: 'Year' }[f.type]}: ${esc(f.value)}</span>`).join('') + (r.filters.length ? '<button class="link" id="lit">Search as plain words instead</button>' : '');
+        if ($('#pname')) naming($('#pname'), +person, r => { if (r.merged) go('', { person_id: r.id, name: r.name }) });
         if ($('#lit')) $('#lit').onclick = () => go('', { q: text, literal: 1 });
         if (!total) return empty(text);
       }
@@ -96,7 +97,7 @@ async function library(p, me) {
 async function empty(text) {
   const s = await api('/api/status');
   $('#grid').className = '';
-  $('#grid').innerHTML = `<div class="empty">${!s.total ? '<h1>Nothing is indexed yet</h1><p>On the computer that runs this app, enter:</p><p><code>footage index /path/to/your/photos</code></p>' : text ? '<h1>No matches</h1><p>Try describing what the shot looks like, such as “person running in a forest”.</p>' : '<h1>Nothing here</h1><p>No items match these filters.</p>'}</div>`;
+  $('#grid').innerHTML = `<div class="empty">${!s.total ? '<h1>Nothing is indexed yet</h1><p>Choose the folders that hold your photos and videos.</p><p><a class="primary" href="#/setup">Open Setup</a></p>' : text ? '<h1>No matches</h1><p>Try describing what the shot looks like, such as “person running in a forest”.</p>' : '<h1>Nothing here</h1><p>No items match these filters.</p>'}</div>`;
 }
 async function boards(me) {
   const [bs, s] = await Promise.all([api('/api/pins'), api('/api/status')]); if (me !== run) return;
@@ -178,11 +179,12 @@ function side(m, player) {
       <div class="minimap"></div>` : '<div class="path">Unknown</div>'}
     <div class="acts">${m.loc_src === 'guess' ? '<button id="yes">Correct</button><button id="no">Not here</button>' : ''}${m.loc_src === 'gps' ? '' : `<button id="move">${m.lat != null ? 'Move' : 'Set place'}</button>`}</div>
     <div class="acts"><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
-    ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<a class="who" href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}"><img alt="" src="/face/${x.face}">${esc(x.name || 'Unnamed')}</a>`).join('') : ''}
+    ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<div class="who"><a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}" title="Show everything with this person"><img alt="" src="/face/${x.face}"></a><input data-person="${x.id}" value="${esc(x.name)}" placeholder="Add a name" aria-label="Name of this person"></div>`).join('') : ''}
     <h2>Your keywords</h2><div>${kw.map(k => `<span class="chip">${esc(k)}<button data-kw="${esc(k)}" aria-label="Remove ${esc(k)}">×</button></span>`).join('')}</div>
     <form id="kw"><input placeholder="Add a keyword" aria-label="Add a keyword" style="border:0;border-bottom:1px solid var(--line);background:none;padding:4px 0;width:100%"></form>
     ${sec('Actions', m.tags.action)}${sec('In the picture', [...new Set([...(m.tags.detail || []), ...(m.tags.picture || [])])])}${sec('Sounds', m.tags.sound)}
     ${m.speech.length ? '<h2>Said</h2><div class="said">' + m.speech.map(s => `<p data-t="${s.t}"><time>${clock(s.t)}</time>${esc(s.text)}</p>`).join('') + '</div>' : ''}`;
+  el.querySelectorAll('[data-person]').forEach(i => naming(i, +i.dataset.person, async () => side(await api('/api/media/' + id), player)));
   $('#heart').onclick = () => save({ favorite: !m.favorite });
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };
   $('#dl').onclick = () => { location.href = `/file/${id}?download=true` };
@@ -234,17 +236,108 @@ async function mapPage(p, me) {
 }
 
 /* ---------- people ---------- */
+function naming(input, id, done) {          // saves on Enter, or when you leave the box
+  let saved = input.value.trim(), busy = false;
+  const save = async () => {
+    const name = input.value.trim(); if (busy || name === saved) return; busy = true;
+    try { const r = await api('/api/people/' + id, { name }); saved = name; toast(r.merged ? `Merged with ${r.name}` : name ? `Saved as ${name}` : 'Name removed'); done?.(r) }
+    catch { } finally { busy = false }
+  };
+  input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save() } };
+  input.onblur = save;
+}
 async function people(p, me) {
   q.value = '';
   const ps = await api('/api/people'); if (me !== run) return;
-  main.innerHTML = ps.length ? '<p style="color:var(--dim)">Name someone to search for them. Give two groups the same name to merge them.</p><div class="faces"></div>' : '<div class="empty"><h1>No people yet</h1><p>People appear here after the faces step finds the same face more than once.</p></div>';
+  main.innerHTML = ps.length ? '<p style="color:var(--dim)">Name someone to search for them. Give two groups the same name to merge them. To name someone who appears only once, open the photo.</p><div class="faces"></div>' : '<div class="empty"><h1>No people yet</h1><p>People appear here when the same face turns up more than once. To name someone who appears only once, open the photo.</p></div>';
   for (const x of ps) {
     const d = document.createElement('div'); d.className = 'person';
     d.innerHTML = `<a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}"><img loading="lazy" alt="${esc(x.name || 'Unnamed person')}" src="/face/${x.face}"></a><input value="${esc(x.name)}" placeholder="Add a name" aria-label="Name"><small>${x.items} ${x.items === 1 ? 'item' : 'items'}</small>`;
-    const i = d.querySelector('input'); i.onkeydown = e => e.key === 'Enter' && i.blur();
-    i.onchange = async () => { const r = await api('/api/people/' + x.id, { name: i.value }); toast(r.merged ? `Merged with ${r.name}` : 'Saved'); if (r.merged) route() };
+    naming(d.querySelector('input'), x.id, r => r.merged && route());
     $('.faces').append(d);
   }
+}
+
+/* ---------- setup ---------- */
+async function setup(p, me) {
+  q.value = '';
+  let s = await api('/api/setup'); if (me !== run) return;
+  main.innerHTML = `<div class="setup">
+    <section><h1>Folders</h1><p class="hint">The app looks in these folders and everything inside them. It never changes your files.</p>
+      <ul id="folders"></ul><button id="addf">Add folder…</button></section>
+    <section><h1>Indexing</h1><div id="run"></div></section>
+    <section><h1>Quality</h1>
+      <div class="opt"><label for="s-search">Search model</label><select id="s-search"><option value="standard">Standard: fast</option><option value="best">Best: more accurate, slower, 4.5 GB download</option></select></div>
+      <div class="opt"><label for="s-speech">Speech in videos</label><select id="s-speech"><option value="off">Off</option><option value="standard">Standard</option><option value="better">Better: slower, 0.5 GB download</option></select></div>
+      <div class="opt"><label for="s-describe">Written descriptions</label><select id="s-describe"><option value="off">Off</option><option value="videos">Videos only</option><option value="all">Photos and videos: slowest, most detail</option></select></div>
+      <div class="opt" id="modelrow"><label for="s-model">Description model</label><select id="s-model"></select></div>
+      <div id="ollama" class="hint"></div><div id="effect" class="hint"></div><button id="save" class="primary">Save</button></section>
+    <section id="errs"></section>
+    <details><summary>Details</summary><p class="hint" id="comp"></p><pre id="log"></pre></details></div>
+    <dialog id="pick"><h1>Add a folder</h1><form id="pathf"><input id="path" aria-label="Folder path" placeholder="Paste a path, or choose below" autocomplete="off" spellcheck="false"></form><div id="list"></div>
+      <div class="acts"><button id="use" class="primary">Add this folder</button><button id="cancel">Cancel</button></div></dialog>`;
+  const custom = (el, v) => { if (![...el.options].some(o => o.value === v)) el.add(new Option(v === 'custom' ? 'Custom (from config.toml)' : v, v)); el.value = v };
+  const F = { search: $('#s-search'), speech: $('#s-speech'), describe: $('#s-describe'), story_model: $('#s-model') };
+  for (const n of ['qwen3-vl:4b-instruct', 'qwen3-vl:8b-instruct']) F.story_model.add(new Option(n === 'qwen3-vl:4b-instruct' ? 'Qwen3-VL 4B: suits 8 GB graphics cards' : 'Qwen3-VL 8B: more detail, suits 12 GB or more', n));
+  const fill = () => { for (const k in F) custom(F[k], s.settings[k]); changed() };
+  const dirty = () => Object.keys(F).some(k => F[k].value !== s.settings[k]);
+  const changed = () => {
+    $('#modelrow').hidden = $('#ollama').hidden = F.describe.value === 'off'; $('#save').disabled = !dirty() || s.running;
+    $('#effect').textContent = F.search.value !== s.settings.search ? 'Changing the search model analyzes everything again. Names, favorites, and keywords are kept.' : '';
+  };
+  for (const k in F) F[k].onchange = changed;
+  const act = async (path, body = {}) => { try { s = await api('/api/setup' + path, body); if (me === run) draw(); return true } catch { return false } };
+  let sig = '';
+  const draw = () => {
+    const fs = JSON.stringify([s.folders, s.running]);
+    if (fs !== sig) {
+      sig = fs;
+      $('#folders').innerHTML = s.folders.map((f, i) => `<li><span><b>${esc(f.path)}</b><small>${f.found ? `${f.items.toLocaleString()} items` : 'Not found. Is the drive connected?'}</small></span><button data-i="${i}" ${s.running ? 'disabled' : ''}>Remove</button></li>`).join('') || '<li class="hint">No folders yet.</li>';
+      $('#folders').querySelectorAll('button').forEach(b => b.onclick = () => { const f = s.folders[b.dataset.i]; if (confirm(`Remove ${f.path} from the app?\n\nYour files stay where they are. The app forgets their index, favorites, and keywords.`)) act('/folders/remove', { path: f.path }) });
+    }
+    const c = s.counts, pr = s.progress, last = s.log.at(-1) || '';
+    const left = pr && (pr.left > 5400 ? `about ${Math.round(pr.left / 3600)} hours left` : pr.left > 90 ? `about ${Math.round(pr.left / 60)} minutes left` : 'almost done');
+    const title = s.running ? s.pausing ? 'Pausing after the current file…' : pr ? `${pr.step === 'Story' ? 'Writing descriptions' : 'Analyzing'}: ${pr.done.toLocaleString()} of ${pr.total.toLocaleString()}` : 'Getting ready…'
+      : s.failed ? s.failed : !s.folders.length ? 'Add a folder to begin.' : c.waiting || !c.total ? 'Ready to start.' : 'Up to date. Start again to check for new photos.';
+    const html = `<p class="now">${esc(title)}</p>${s.running ? `<progress ${pr ? `value="${pr.done}" max="${pr.total}"` : ''}></progress><p class="hint">${pr ? left : esc(last)}</p>` : s.failed ? `<p class="hint">${esc(last)}</p>` : ''}
+      <p class="hint">${c.photos.toLocaleString()} photos, ${c.videos.toLocaleString()} videos${c.waiting ? `, ${c.waiting.toLocaleString()} waiting` : ''}${c.described ? `, ${c.described.toLocaleString()} described` : ''}${c.undescribed && s.settings.describe !== 'off' ? `, ${c.undescribed.toLocaleString()} without a description` : ''}.${s.rebuild && !s.running ? ' The new search model is used the next time you start.' : ''}${s.download.length && !s.running ? ' Starting goes online once to download the models you chose. Nothing about your photos is sent.' : ''}</p>
+      ${s.running ? `<button id="pause" ${s.pausing ? 'disabled' : ''}>Pause</button>` : `<button id="start" class="primary" ${s.folders.length ? '' : 'disabled'}>${c.waiting && c.total > c.waiting ? 'Continue' : 'Start'}</button>`}`;
+    if ($('#run').dataset.h !== html) { $('#run').innerHTML = html; $('#run').dataset.h = html; }
+    if ($('#start')) $('#start').onclick = async () => { if (dirty() && !await save()) return; act('/start') };
+    if ($('#pause')) $('#pause').onclick = () => act('/pause');
+    const eh = s.errors.length ? `<h1>${s.errors.length} ${s.errors.length === 1 ? 'file' : 'files'} couldn’t be read</h1><ul class="errs">${s.errors.map(e => `<li>${esc(e.path)}<small>${esc(e.error)}</small></li>`).join('')}</ul><button id="retry" ${s.running ? 'disabled' : ''}>Try these again</button>` : '';
+    if ($('#errs').dataset.h !== eh) { $('#errs').innerHTML = eh; $('#errs').dataset.h = eh; if ($('#retry')) $('#retry').onclick = () => act('/start', { retry: true }) }
+    $('#log').textContent = s.log.join('\n'); changed();
+    if (gotModel && !s.running) { gotModel = false; computer() }
+  };
+  let gotModel = false;
+  const save = async () => { const ok = await act('/settings', Object.fromEntries(Object.keys(F).filter(k => F[k].value !== 'custom').map(k => [k, F[k].value]))); if (ok) { fill(); toast('Saved. Start indexing to use the new settings.'); computer() } return ok };
+  $('#save').onclick = save;
+  const computer = async () => {
+    const c = await api('/api/setup/computer'); if (me !== run) return;
+    c.models.filter(n => !/cloud$/.test(n)).forEach(n => { if (![...F.story_model.options].some(o => o.value === n)) F.story_model.add(new Option(n, n)) });
+    $('#comp').textContent = `Graphics card: ${c.gpu || 'none found, so the processor is used'}. Index: ${s.index_folder}`;
+    $('#ollama').innerHTML = !c.ollama ? 'Descriptions need Ollama, a free app that runs the model on this computer. Install it from ollama.com, open it, and then <button class="link" id="again">check again</button>.' : c.problem ? 'Ollama is running, but this model isn’t downloaded. <button class="link" id="getm">Download it</button>' : 'Ollama is ready.';
+    if ($('#again')) $('#again').onclick = computer;
+    if ($('#getm')) $('#getm').onclick = async () => { if (dirty() && !await save()) return; if (await act('/get-story-model')) gotModel = true };
+  };
+  /* folder picker */
+  const pick = $('#pick'); let at = '';
+  const open = async path => {
+    let r; try { r = await api('/api/setup/browse?path=' + encodeURIComponent(path)) } catch { return }
+    at = r.path; $('#path').value = at; $('#use').disabled = !at; $('#list').replaceChildren();
+    const row = (t, to) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.onclick = () => open(to); $('#list').append(b) };
+    if (r.parent !== null) row('‹ Up', r.parent); r.folders.forEach(f => row(f.name, f.path)); $('#list').scrollTop = 0;
+  };
+  $('#addf').onclick = () => { pick.showModal(); open('') };
+  $('#path').oninput = () => { $('#use').disabled = !$('#path').value.trim() };
+  $('#pathf').onsubmit = e => { e.preventDefault(); open($('#path').value.trim().replace(/^"|"$/g, '')) };
+  $('#cancel').onclick = () => pick.close();
+  $('#use').onclick = async () => { if (await act('/folders', { path: $('#path').value })) { pick.close(); toast('Folder added') } };
+  fill(); draw(); computer();
+  let polling = false;
+  const timer = setInterval(async () => { if (polling || document.hidden) return; polling = true; try { const n = await fetch('/api/setup').then(r => r.ok ? r.json() : null); if (n && me === run) { s = n; draw() } } catch { } finally { polling = false } }, 1500);
+  cleanup.push(() => clearInterval(timer));
 }
 
 /* ---------- routing ---------- */
@@ -256,7 +349,7 @@ function route() {
   $('#back').hidden = !location.hash || location.hash === '#/';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + (page === 'item' ? '-' : page)));
   scrollTo(0, 0);
-  Promise.resolve(page === 'item' ? item(+id, p, me) : page === 'map' ? mapPage(p, me) : page === 'people' ? people(p, me) : library(p, me)).catch(e => console.error(e));
+  Promise.resolve(page === 'item' ? item(+id, p, me) : page === 'map' ? mapPage(p, me) : page === 'people' ? people(p, me) : page === 'setup' ? setup(p, me) : library(p, me)).catch(e => console.error(e));
 }
 $('#form').onsubmit = e => { e.preventDefault(); go('', { q: q.value.trim() }) };
 q.oninput = () => { if (!q.value && location.hash.includes('q=')) go('') };

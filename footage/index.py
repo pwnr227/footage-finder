@@ -5,6 +5,7 @@ Every step is recorded per file, so you can stop at any time and continue later.
 import io
 import os
 import shutil
+import sqlite3
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,33 @@ from . import config, db, media, models, places
 STEPS = ("scrub", "tag", "meaning", "story", "faces")
 
 
+class Paused(Exception):
+    pass
+
+
+def inside(folder):
+    """The prefix shared by every path in a folder."""
+    return folder.rstrip(os.sep) + os.sep
+
+
+def _claim():
+    """Hold a lock while indexing. The system releases it even if the process is killed."""
+    config.HOME.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(config.HOME / "indexing.lock", timeout=0.2, isolation_level=None)
+    try:
+        c.execute("BEGIN EXCLUSIVE")
+        return c
+    except sqlite3.OperationalError:
+        c.close()
+
+
+def is_running():
+    c = _claim()
+    if c:
+        c.close()
+    return c is None
+
+
 def scan(con, roots):
     """Find new, changed, and removed files. Returns (added, changed, missing)."""
     added = changed = gone = 0
@@ -24,9 +52,9 @@ def scan(con, roots):
         root = os.path.realpath(root)
         if not os.path.isdir(root):
             raise SystemExit(f"Not a folder: {root}")
-        inside = root.rstrip(os.sep) + os.sep
+        pre = inside(root)
         have = {r["path"]: r for r in con.execute(
-            "SELECT id, path, size, mtime, missing FROM media WHERE substr(path,1,?)=?", (len(inside), inside))}
+            "SELECT id, path, size, mtime, missing FROM media WHERE substr(path,1,?)=?", (len(pre), pre))}
         seen = set()
         for path, kind in media.walk(root):
             try:
@@ -45,7 +73,7 @@ def scan(con, roots):
                 changed += 1
             elif old["missing"]:
                 con.execute("UPDATE media SET missing=0 WHERE id=?", (old["id"],))
-            if (added + changed) % 2000 == 1999:
+            if (added + changed) % 200 == 199:
                 con.commit()
         if not seen and have:
             print(f"{root} is empty but was indexed before. Is the drive mounted? Leaving its index alone.")
@@ -110,6 +138,9 @@ class People:
             sim = c @ emb / np.linalg.norm(c, axis=1)
             i = int(sim.argmax())
             if sim[i] >= self.match:
+                if not self.con.execute("SELECT 1 FROM people WHERE id=?", (self.ids[i],)).fetchone():
+                    self.__init__(self.con, self.match)  # merged in the app since we loaded the groups
+                    return self.assign(emb, reliable)
                 if reliable:
                     self.sums[i] = self.sums[i] + emb
                 return self.ids[i]
@@ -172,8 +203,25 @@ def find_faces(finder, m, frames, max_full=8):
 
 
 def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
-    cfg = config.load()
+    lock = _claim()
+    if not lock:
+        raise SystemExit("Indexing is already running.")
     con = db.connect()
+    db.set_state(con, "stop", False)
+    con.commit()
+    try:
+        _run(con, config.load(), roots, steps, list(redo), limit, retry)
+        print("Finished.")
+    except Paused:
+        print("Paused. Start again to continue.")
+    finally:
+        con.rollback()
+        db.set_state(con, "progress", None)
+        con.commit()
+        lock.close()
+
+
+def _run(con, cfg, roots, steps, redo, limit, retry):
     try:
         os.nice(10)
     except (AttributeError, OSError):
@@ -183,6 +231,10 @@ def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
         print(f"Scan: {a} new, {c} changed, {g} missing")
         known = db.get_state(con, "roots", [])
         db.set_state(con, "roots", sorted(set(known) | {os.path.realpath(r) for r in roots}))
+    used = db.get_state(con, "siglip")
+    if used and used != cfg["siglip"] and "meaning" not in redo:
+        print("The search model changed, so every item is analyzed again. Names and favorites are kept.")
+        redo += ["meaning"] + (["tag"] if "tag" not in redo else [])
     for s in redo:
         con.execute(f"UPDATE media SET {s}=0")
     if retry:
@@ -195,9 +247,6 @@ def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
         con.execute("UPDATE facelist SET person_id=NULL WHERE person_id IN (SELECT id FROM people WHERE name IS NULL)")
         con.execute("DELETE FROM people WHERE name IS NULL")
     con.commit()
-    used = db.get_state(con, "siglip")
-    if used and used != cfg["siglip"]:
-        raise SystemExit(f"The index was built with {used}. To switch models, run: footage index --redo meaning")
 
     want = [s for s in ("scrub", "tag", "meaning", "faces") if s in steps]
     if want:
@@ -208,10 +257,8 @@ def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
     n = places.update(con)
     if n:
         print(f"Updated {n} locations")
-    if "story" in steps:
+    if "story" in steps and cfg["story"]:
         _story_pass(con, cfg, limit)
-    db.set_state(con, "progress", None)
-    con.commit()
     bad = con.execute("SELECT COUNT(*) FROM media WHERE error IS NOT NULL AND missing=0").fetchone()[0]
     if bad:
         print(f"{bad} files couldn't be read. List them with: footage status")
@@ -222,6 +269,12 @@ def _progress(con, step, i, n, t0):
     db.set_state(con, "progress", {"step": step, "done": i, "total": n, "left": left, "at": time.time()})
     if i == n or i % 10 == 0:
         print(f"{step}: {i}/{n}, about {left / 60:.0f} min left", flush=True)
+
+
+def _check_pause(con):
+    con.commit()
+    if db.get_state(con, "stop"):
+        raise Paused
 
 
 def _main_pass(con, cfg, todo, want):
@@ -240,12 +293,18 @@ def _main_pass(con, cfg, todo, want):
 
         fill()
         for i in range(1, len(todo) + 1):
+            if db.get_state(con, "stop"):
+                pool.shutdown(wait=False, cancel_futures=True)
+            _check_pause(con)
             m, job = ahead.popleft()
             mid = m["id"]
             fill()
             try:
+                # Do the slow work before each write, and commit right after it. That way the
+                # app can save names and favorites while indexing runs.
                 if job:
                     _save_scrub(con, m, *job.result())
+                    con.commit()
                 elif not m["scrub"]:
                     continue
                 frames = load_frames(con, mid)
@@ -257,25 +316,30 @@ def _main_pass(con, cfg, todo, want):
                     con.execute("UPDATE media SET meaning=1 WHERE id=?", (mid,))
                     db.set_state(con, "siglip", cfg["siglip"])
                     db.bump(con, "vec_version")
+                    con.commit()
                 if not m["tag"] and "tag" in want:
                     rows = [r[0] for r in con.execute("SELECT emb FROM frames WHERE media_id=? ORDER BY t", (mid,))]
                     emb = np.stack([np.frombuffer(r, np.float16) for r in rows]).astype(np.float32) if all(rows) else sig.images(ims)
-                    _set_tags(con, mid, "picture", sig.tags(emb))
+                    picture, said, sounds = sig.tags(emb), [], []
                     if m["kind"] == "video" and (cfg["whisper"] or cfg["sounds"]):
                         try:
                             a = media.audio(m["path"])
                         except Exception as e:  # a bad audio track shouldn't hide the video
                             print(f"No audio from {m['path']}: {e}")
                             a = None
-                        con.execute("DELETE FROM speech WHERE media_id=?", (mid,))
                         if a is not None:
                             ears = ears or models.Ears(cfg)
-                            con.executemany("INSERT INTO speech VALUES(?,?,?)", [(mid, t, s) for t, s in ears.speech(a)])
-                            _set_tags(con, mid, "sound", ears.sounds(a))
+                            said, sounds = ears.speech(a), ears.sounds(a)
+                    _set_tags(con, mid, "picture", picture)
+                    _set_tags(con, mid, "sound", sounds)
+                    con.execute("DELETE FROM speech WHERE media_id=?", (mid,))
+                    con.executemany("INSERT INTO speech VALUES(?,?,?)", [(mid, t, s) for t, s in said])
                     con.execute("UPDATE media SET tag=1 WHERE id=?", (mid,))
+                    con.commit()
                 if not m["faces"] and "faces" in want:
+                    found = find_faces(finder, m, frames)
                     con.execute("DELETE FROM facelist WHERE media_id=?", (mid,))
-                    for fid, f in find_faces(finder, m, frames):
+                    for fid, f in found:
                         ok = f["px"] >= 40 and f["sharp"] >= 25 and f["score"] >= 0.85
                         con.execute("""INSERT INTO facelist(media_id, frame_id, person_id, x, y, w, h, quality, full_quality, emb)
                                        VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -311,10 +375,12 @@ def _story_pass(con, cfg, limit):
     t0 = time.time()
     failures = 0
     for i, m in enumerate(todo, 1):
+        _check_pause(con)
         frames = load_frames(con, m["id"])
         pick = [frames[j] for j in np.unique(np.linspace(0, len(frames) - 1, min(12, len(frames))).astype(int))]
         try:
-            sheet = models.collage([(f"{t:.0f}s" if m["kind"] == "video" else "", im) for _, t, im in pick])
+            sheet = (models.collage([(f"{t:.0f}s", im) for _, t, im in pick]) if m["kind"] == "video"
+                     else media.frame_at(m["path"], "photo", 0, 1024))
             caption, actions, things = teller.tell(sheet, m["kind"])
             con.execute("UPDATE media SET caption=?, story=1 WHERE id=?", (caption, m["id"]))
             _set_tags(con, m["id"], "action", [(a, 1.0) for a in actions])

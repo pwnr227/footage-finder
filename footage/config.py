@@ -1,4 +1,5 @@
 """Settings. Defaults live here; override them in $FOOTAGE_HOME/config.toml."""
+import json
 import os
 import re
 import tomllib
@@ -34,6 +35,7 @@ DEFAULTS = {
     # the plain qwen3-vl tags think at length and run out of room before they answer.
     "ollama_url": "http://localhost:11434",
     "story_model": "qwen3-vl:4b-instruct",
+    "story": True,
     "story_photos": False,
     # Faces.
     "face_match": 0.45,
@@ -56,6 +58,20 @@ def load() -> dict:
         if re.search(r"[:-]cloud$", cfg["story_model"]):
             raise SystemExit("offline is on, but story_model is an Ollama cloud model.")
     return cfg
+
+
+def save(new: dict):
+    """Change settings in config.toml, keeping the others. Undone if the result isn't allowed."""
+    f = HOME / "config.toml"
+    before = f.read_text("utf8") if f.exists() else None
+    cur = {**(tomllib.loads(before) if before else {}), **new}
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in cur.items()), "utf8")
+    try:
+        load()
+    except SystemExit:
+        f.unlink() if before is None else f.write_text(before, "utf8")
+        raise
 
 
 def lock_down():

@@ -9,8 +9,9 @@ Your library files are only read, never changed. The index is stored in `~/.loca
 
 Run the app on the computer that has your photos.
 
-On Windows, install [Python 3.13](https://www.python.org/downloads/windows/) (64-bit), and then open `1 Install.bat`,
-`2 Add photos.bat`, and `3 Start.bat` in order. To install from a terminal instead, follow these steps.
+On Windows, open `1 Install.bat` once, and then open `3 Start.bat`. In the app, select **Setup** to add folders, start or
+pause indexing, and choose quality settings. `2 Add photos.bat` does the same thing without the app.
+To install from a terminal instead, follow these steps.
 
 1. Install [Python](https://www.python.org/downloads/), copy this folder to the computer without `.venv`, and open a terminal in it.
 2. Install the app.

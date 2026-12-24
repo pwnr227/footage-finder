@@ -4,12 +4,13 @@ import io
 import mimetypes
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -301,6 +302,13 @@ def create_app(password=None):
         r["offline"] = offline
         r["roots"] = db.get_state(con, "roots", [])
         return r
+
+    from .setup import router
+    app.include_router(router(con, write))
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def busy(request, e):
+        return JSONResponse({"detail": "The index is busy, so that wasn't saved. Try again in a moment."}, 503)
 
     @app.get("/")
     def home():
