@@ -1,0 +1,2 @@
+*.bat text eol=crlf
+footage/static/vendor/** linguist-vendored

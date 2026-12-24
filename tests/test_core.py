@@ -1,0 +1,187 @@
+import numpy as np
+import pytest
+
+
+@pytest.fixture
+def con(tmp_path, monkeypatch):
+    from footage import config, db
+    monkeypatch.setattr(config, "HOME", tmp_path / "home")
+    c = db.connect()
+    db.set_state(c, "siglip", "fake")
+    return c
+
+
+def add(con, name, taken=0.0, kind="photo", vec=None, **kw):
+    kw = {"taken_src": "camera", **kw}
+    cols = ["path", "folder", "name", "kind", "size", "mtime", "taken", "scrub", *kw]
+    mid = con.execute(f"INSERT INTO media({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                      ("/lib/" + name, "/lib", name, kind, 1, 1, taken, 1, *kw.values())).lastrowid
+    if vec is not None:
+        v = np.array(vec, np.float16)
+        con.execute("INSERT INTO frames(media_id, t, file, emb) VALUES(?,?,?,?)", (mid, 0, "x.jpg", v.tobytes()))
+    from footage import db
+    db.refresh_words(con, mid)
+    db.bump(con, "vec_version")
+    con.commit()
+    return mid
+
+
+class Gaz:
+    def name(self, lat, lon):
+        return "Lagos, Faro, Portugal"
+
+
+def scrub(duration, scene, **kw):
+    from footage.media import scrub_times
+    look = lambda t, slack: (t, np.full((18, 32), scene(t), np.float32), None)
+    return [t for t, _ in scrub_times(duration, look, 1.0, 10.0, kw.pop("max_frames", 400), **kw)]
+
+
+def test_static_clip_keeps_a_frame_every_ten_seconds():
+    assert scrub(60, lambda t: 100) == [0, 11, 21, 31, 41, 51] or np.diff(scrub(60, lambda t: 100)).min() >= 9.9
+
+
+def test_action_is_sampled_densely():
+    assert len(scrub(30, lambda t: (int(t) % 2) * 100)) >= 25
+
+
+def test_short_shot_in_a_static_clip_is_not_missed():
+    assert any(20 <= t < 23 for t in scrub(60, lambda t: 200 if 20 <= t < 23 else 50))
+
+
+def test_long_video_respects_the_frame_limit():
+    ts = scrub(7200, lambda t: (int(t / 7) % 2) * 100, max_frames=50)
+    assert len(ts) <= 50 and ts[-1] > 6000
+
+
+def test_location_guess_uses_nearest_same_day_item(con):
+    from footage import places
+    day = 86400 * 19000
+    add(con, "far.jpg", day + 3600, lat=1.0, lon=1.0, loc_src="gps")
+    near = add(con, "near.jpg", day + 7200 * 5, lat=37.0, lon=-8.6, loc_src="gps")
+    cam = add(con, "cam.jpg", day + 7200 * 6)
+    other_day = add(con, "other.jpg", day + 86400 * 2)
+    copied = add(con, "copied.jpg", day + 7200 * 6, taken_src="mtime")
+    no = add(con, "no.jpg", day + 7200 * 6, loc_rejected=1)
+    places.update(con, Gaz())
+    got = {r["id"]: r for r in con.execute("SELECT * FROM media")}
+    assert (got[cam]["lat"], got[cam]["loc_src"], got[cam]["loc_from"]) == (37.0, "guess", near)
+    assert "Portugal" in got[cam]["place"]
+    assert all(got[i]["lat"] is None for i in (other_day, copied, no))
+    con.execute("UPDATE media SET missing=1 WHERE id=?", (near,))
+    places.update(con, Gaz())
+    assert con.execute("SELECT lat FROM media WHERE id=?", (cam,)).fetchone()[0] == 1.0
+
+
+def searcher(con, vec):
+    from footage.search import Search
+    s = Search(con)
+    s._embed = lambda text: np.array(vec, np.float32)
+    return s
+
+
+def test_search_ranks_by_meaning_and_filters(con):
+    a = add(con, "a.jpg", 1.6e9, vec=[1, 0], place="Lagos, Faro, Portugal")
+    b = add(con, "b.jpg", 1.7e9, vec=[.8, .6])
+    add(con, "c.jpg", 1.7e9, vec=[0, 1])
+    s = searcher(con, [1, 0])
+    assert [i["id"] for i in s.query("beach")["items"]] == [a, b]
+    assert [i["id"] for i in s.query("beach", newest=True)["items"]] == [b, a]
+    r = s.query("beach in Portugal")
+    assert [i["id"] for i in r["items"]] == [a] and r["filters"] == [{"type": "place", "value": "Portugal"}]
+    assert [i["id"] for i in s.query("beach 2023")["items"]] == [b]
+
+
+def test_search_sees_new_and_reindexed_items(con):
+    from footage import db
+    a = add(con, "a.jpg", vec=[1, 0])
+    s = searcher(con, [1, 0])
+    assert len(s.query("x")["items"]) == 1
+    b = add(con, "b.jpg", vec=[1, 0])
+    assert {i["id"] for i in s.query("x")["items"]} == {a, b}
+    con.execute("DELETE FROM frames WHERE media_id=?", (a,))
+    db.bump(con, "vec_reset")
+    assert {i["id"] for i in s.query("x")["items"]} == {b}
+
+
+def test_scan_ignores_unmounted_drive(con, tmp_path):
+    from footage.index import scan
+    lib = tmp_path / "lib"
+    (lib / "@eaDir").mkdir(parents=True)
+    (lib / "@eaDir" / "x.jpg").write_bytes(b"1")
+    (lib / "a.jpg").write_bytes(b"1")
+    (lib / "b.jpg").write_bytes(b"1")
+    assert scan(con, [str(lib)]) == (2, 0, 0)
+    (lib / "a.jpg").unlink()
+    assert scan(con, [str(lib)]) == (0, 0, 1)
+    (lib / "b.jpg").unlink()
+    assert scan(con, [str(lib)]) == (0, 0, 0)
+    assert con.execute("SELECT COUNT(*) FROM media WHERE missing=0").fetchone()[0] == 1
+
+
+def test_faces_group_and_merge(con):
+    from footage.index import People
+    p = People(con, 0.45)
+    a = p.assign(np.array([1, 0, 0], np.float32), True)
+    assert p.assign(np.array([.9, .43, 0], np.float32), True) == a
+    assert p.assign(np.array([0, 0, 1], np.float32), False) is None
+    assert p.assign(np.array([0, 0, 1], np.float32), True) != a
+
+
+def test_api(con):
+    from fastapi.testclient import TestClient
+    from footage.server import create_app
+    a = add(con, "a.jpg", 5.0, vec=[1, 0])
+    c = TestClient(create_app())
+    assert c.get("/api/search").json()["total"] == 1
+    assert c.post(f"/api/media/{a}", json={"favorite": True, "keywords": ["boat"]}).json()["tags"]["keyword"] == ["boat"]
+    b = c.post("/api/pins", json={"title": "T", "items": [{"id": a, "t": 1}]}).json()["id"]
+    assert c.get("/api/pins").json()[0]["items"][0]["id"] == a
+    assert c.delete(f"/api/pins/{b}").status_code == 200
+    assert c.get("/api/search", headers={"host": "evil.example"}).status_code == 400
+    assert c.post(f"/api/media/{a}", json={}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    locked = TestClient(create_app("pw"))
+    assert locked.get("/api/search").status_code == 401
+    assert locked.get("/api/search", auth=("x", "pw")).status_code == 200
+
+
+def test_parallel_requests(con):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from footage.server import create_app
+    ids = [add(con, f"{i}.jpg", float(i), vec=[1, 0]) for i in range(20)]
+    c = TestClient(create_app())
+    with ThreadPoolExecutor(12) as ex:
+        assert all(r.status_code == 200 for r in ex.map(lambda i: c.get(f"/api/media/{ids[i % 20]}"), range(300)))
+
+
+def test_people_page_and_naming(con):
+    from fastapi.testclient import TestClient
+    from footage.server import create_app
+    a, b = add(con, "a.jpg", vec=[1, 0]), add(con, "b.jpg", vec=[1, 0])
+    for pid in (1, 2):
+        con.execute("INSERT INTO people(id) VALUES(?)", (pid,))
+    con.execute("UPDATE media SET faces=1")
+    for mid, pid in ((a, 1), (b, 1), (a, 2), (b, 2)):
+        con.execute("INSERT INTO facelist(media_id, person_id, quality) VALUES(?,?,1)", (mid, pid))
+    con.commit()
+    c = TestClient(create_app())
+    assert len(c.get("/api/people").json()) == 2
+    c.post("/api/people/1", json={"name": "Ana"})
+    assert c.post("/api/people/2", json={"name": "ana"}).json() == {"id": 1, "name": "ana", "merged": True}
+    assert [p["items"] for p in c.get("/api/people").json()] == [2]
+    assert c.get("/api/search", params={"person": "Ana"}).json()["total"] == 2
+
+
+def test_local_only_is_enforced(con, tmp_path):
+    from fastapi.testclient import TestClient
+    from footage import config
+    from footage.server import create_app
+    csp = TestClient(create_app()).get("/").headers["content-security-policy"]
+    assert "default-src 'self'" in csp and "http" not in csp
+    with pytest.raises(SystemExit):
+        config.fetch("https://example.com/x", tmp_path / "x")
+    for bad in ('ollama_url = "http://192.168.1.5:11434"', 'story_model = "qwen3-vl:235b-cloud"'):
+        (config.HOME / "config.toml").write_text(bad)
+        with pytest.raises(SystemExit):
+            config.load()
