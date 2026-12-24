@@ -55,8 +55,8 @@ def scan(con, roots):
         pre = inside(root)
         have = {r["path"]: r for r in con.execute(
             "SELECT id, path, size, mtime, missing FROM media WHERE substr(path,1,?)=?", (len(pre), pre))}
-        seen = set()
-        for path, kind in media.walk(root):
+        seen, report = set(), {}
+        for path, kind in media.walk(root, report):
             try:
                 s = os.stat(path)
             except OSError:
@@ -75,6 +75,10 @@ def scan(con, roots):
                 con.execute("UPDATE media SET missing=0 WHERE id=?", (old["id"],))
             if (added + changed) % 200 == 199:
                 con.commit()
+        for e in report["errors"][:5]:
+            print(f"Couldn't open a folder: {e}")
+        db.set_state(con, "scan:" + root, {"files": report["files"], "errors": report["errors"][:5], "found": len(seen),
+                                           "other": sorted(report["other"], key=report["other"].get, reverse=True)[:4]})
         if not seen and have:
             print(f"{root} is empty but was indexed before. Is the drive mounted? Leaving its index alone.")
             continue

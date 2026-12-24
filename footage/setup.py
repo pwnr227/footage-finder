@@ -88,7 +88,7 @@ def router(con, write, picker=None, find=None):
         running = runner.busy() or index.is_running()
         roots = [{"path": r, "items": con.execute("SELECT COUNT(*) FROM media WHERE missing=0 AND substr(path,1,?)=?",
                                                   (len(index.inside(r)), index.inside(r))).fetchone()[0],
-                  "found": os.path.isdir(r)} for r in db.get_state(con, "roots", [])]
+                  "found": os.path.isdir(r), "scan": db.get_state(con, "scan:" + r)} for r in db.get_state(con, "roots", [])]
         n = dict(con.execute("""SELECT COUNT(*) total, COALESCE(SUM(kind='photo'),0) photos, COALESCE(SUM(kind='video'),0) videos,
             COALESCE(SUM(error IS NULL AND NOT (scrub AND tag AND meaning AND faces)),0) waiting,
             COALESCE(SUM(caption IS NOT NULL),0) described FROM media WHERE missing=0""").fetchone())
@@ -188,6 +188,7 @@ def router(con, write, picker=None, find=None):
                 con.execute("DELETE FROM media WHERE id=?", (i,))
             con.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM facelist WHERE person_id IS NOT NULL)")
             db.set_state(con, "roots", [r for r in roots if r != path])
+            con.execute("DELETE FROM state WHERE key=?", ("scan:" + path,))
             db.bump(con, "vec_reset")
             con.commit()
         for i in ids:

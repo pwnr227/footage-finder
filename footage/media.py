@@ -22,14 +22,20 @@ SKIP_DIRS = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "lost+found", "n
 THUMB = 512
 
 
-def walk(root):
-    for d, dirs, files in os.walk(root):
+def walk(root, report=None):
+    """Yield (path, kind). Notes in `report` what was seen, to explain a folder that looks empty."""
+    report = {} if report is None else report
+    report.update(files=0, other={}, errors=[])
+    for d, dirs, files in os.walk(root, onerror=lambda e: report["errors"].append(str(e)[:200])):
+        report["files"] += len(files)
         dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
         for f in sorted(files):
             ext = os.path.splitext(f)[1].lower()
             kind = "photo" if ext in PHOTO else "video" if ext in VIDEO else None
             if kind and not f.startswith("."):
                 yield os.path.join(d, f), kind
+            elif not kind:
+                report["other"][ext or "no extension"] = report["other"].get(ext or "no extension", 0) + 1
 
 
 # --- Metadata ----------------------------------------------------------------

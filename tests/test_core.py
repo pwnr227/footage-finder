@@ -316,3 +316,17 @@ def test_hiding_unreal_pictures(con, monkeypatch):
     assert ids() == {photo, camera, gps, meme}
     c.post("/api/setup/hide-unreal", json={"on": False})
     assert len(ids()) == 5
+
+
+def test_scan_explains_an_empty_folder(con, tmp_path):
+    from footage import db
+    from footage.index import scan
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    scan(con, [str(lib)])
+    assert db.get_state(con, "scan:" + str(lib)) == {"files": 0, "errors": [], "found": 0, "other": []}
+    (lib / "a.aae").write_bytes(b"1")
+    (lib / "b.DNG").write_bytes(b"1")
+    scan(con, [str(lib)])
+    r = db.get_state(con, "scan:" + str(lib))
+    assert r["files"] == 2 and sorted(r["other"]) == [".aae", ".dng"]

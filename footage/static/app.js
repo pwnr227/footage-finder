@@ -314,7 +314,7 @@ async function setup(p, me) {
     const fs = JSON.stringify([s.folders, s.running]);
     if (fs !== sig) {
       sig = fs;
-      $('#folders').innerHTML = s.folders.map((f, i) => `<li><span><b>${esc(f.path)}</b><small>${f.found ? `${f.items.toLocaleString()} items` : 'Not found. Is the drive connected?'}</small></span><button data-i="${i}" ${s.running ? 'disabled' : ''}>Remove</button></li>`).join('') || '<li class="hint">No folders yet.</li>';
+      $('#folders').innerHTML = s.folders.map((f, i) => `<li><span><b>${esc(f.path)}</b><small>${esc(folderNote(f))}</small></span><button data-i="${i}" ${s.running ? 'disabled' : ''}>Remove</button></li>`).join('') || '<li class="hint">No folders yet.</li>';
       $('#folders').querySelectorAll('button').forEach(b => b.onclick = () => { const f = s.folders[b.dataset.i]; if (confirm(`Remove ${f.path} from the app?\n\nYour files stay where they are. The app forgets their index, favorites, and keywords.`)) act('/folders/remove', { path: f.path }) });
     }
     const c = s.counts, pr = s.progress, last = s.log.at(-1) || '';
@@ -343,6 +343,16 @@ async function setup(p, me) {
     if ($('#again')) $('#again').onclick = computer;
     if ($('#getm')) $('#getm').onclick = async () => { if (dirty() && !await save()) return; if (await act('/get-story-model')) gotModel = true };
   };
+  const added = () => { if (s.running) toast('Folder added. Select Start again when this run finishes'); else { toast('Folder added. Looking for photos…'); act('/start') } };
+  const folderNote = f => {
+    const c = f.scan;
+    if (!f.found) return 'Not found. Is the drive connected?';
+    if (f.items) return `${f.items.toLocaleString()} ${f.items === 1 ? 'item' : 'items'}`;
+    if (!c) return s.running ? 'Not checked yet' : 'Not checked yet. Select Start to look for photos.';
+    if (c.errors.length) return `Windows couldn’t open this folder: ${c.errors[0]}`;
+    if (!c.files) return 'This folder is empty. If it’s a cloud folder, check that the photos have finished syncing to this computer.';
+    return `No photos or videos the app can read. Other files found: ${c.files.toLocaleString()}${c.other.length ? ` (${c.other.join(', ')})` : ''}.`;
+  };
   /* folder picker */
   const pick = $('#pick'); let at = '';
   const open = async path => {
@@ -354,12 +364,12 @@ async function setup(p, me) {
   $('#addf').onclick = async () => {
     const r = await api('/api/setup/pick', {}).catch(() => ({ path: null }));     // null: no system dialog here
     if (r.path === null) { pick.showModal(); return open('') }
-    if (r.path && await act('/folders', { path: r.path })) { if (s.folders.length === 1 && !s.running) act('/start'); toast('Folder added') }
+    if (r.path && await act('/folders', { path: r.path })) { added() }
   };
   $('#path').oninput = () => { $('#use').disabled = !$('#path').value.trim() };
   $('#pathf').onsubmit = e => { e.preventDefault(); open($('#path').value.trim().replace(/^"|"$/g, '')) };
   $('#cancel').onclick = () => pick.close();
-  $('#use').onclick = async () => { if (await act('/folders', { path: $('#path').value })) { pick.close(); toast('Folder added') } };
+  $('#use').onclick = async () => { if (await act('/folders', { path: $('#path').value })) { pick.close(); added() } };
   fill(); draw(); computer();
   let polling = false;
   const timer = setInterval(async () => { if (polling || document.hidden) return; polling = true; try { const n = await fetch('/api/setup').then(r => r.ok ? r.json() : null); if (n && me === run) { s = n; draw() } } catch { } finally { polling = false } }, 1500);
