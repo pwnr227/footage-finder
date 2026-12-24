@@ -36,6 +36,16 @@ Start-Sleep 15; Shot "1-open"
 $w = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq "Footage Finder"
 if (-not $w) { Fail "No app window" }
 function Post($path, $body) { Invoke-RestMethod "$u$path" -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json))) }
+# The Windows folder dialog has to open, and Cancel has to work.
+$job = Start-Job { Invoke-RestMethod "http://localhost:8420/api/setup/pick" -Method Post -ContentType "application/json" -Body "{}" | ConvertTo-Json }
+Start-Sleep 8; Shot "1b-picker"
+if ($job.State -ne "Running") { Receive-Job $job; Fail "The folder dialog didn't open" }
+Add-Type -AssemblyName System.Windows.Forms
+(New-Object -ComObject WScript.Shell).AppActivate($w.Id) | Out-Null
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+Wait-Job $job -Timeout 20 | Out-Null
+$got = Receive-Job $job; "Dialog result: $got"
+if ("$got" -notmatch '"path":\s*""') { Fail "Canceling the folder dialog didn't work" }
 Post "/api/setup/folders" @{ path = $lib } | Out-Null
 Post "/api/setup/start" @{} | Out-Null
 foreach ($i in 1..400) { Start-Sleep 2; $s = Invoke-RestMethod "$u/api/setup"; if ($i -eq 5) { Shot "2-running" }; if (-not $s.running) { break } }

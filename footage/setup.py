@@ -126,7 +126,11 @@ def router(con, write, picker=None):
     @api.post("/pick")
     def pick():
         """The computer's own folder dialog, when the desktop app provides one."""
-        return {"path": picker() if picker else None}
+        try:
+            return {"path": picker() if picker else None}
+        except Exception as e:  # the page then shows its own folder list
+            print(f"No folder dialog: {type(e).__name__}: {e}")
+            return {"path": None}
 
     @api.get("/browse")
     def browse(path: str = ""):

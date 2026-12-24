@@ -62,7 +62,11 @@ def main():
     try:
         import webview
         webview.settings["ALLOW_DOWNLOADS"] = True
-        win = webview.create_window(TITLE, url, width=1320, height=880, min_size=(520, 480), text_select=True)
+        try:
+            small = webview.screens[0].width < 1400 or webview.screens[0].height < 960
+        except Exception:
+            small = False
+        win = webview.create_window(TITLE, url, width=1320, height=880, min_size=(520, 480), text_select=True, maximized=small)
 
         def pick():
             kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG

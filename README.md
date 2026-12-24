@@ -9,8 +9,11 @@ Your library files are only read, never changed. The index is stored in `~/.loca
 
 Run the app on the computer that has your photos.
 
-On Windows, open `1 Install.bat` once, and then open `3 Start.bat`. In the app, select **Setup** to add folders, start or
-pause indexing, and choose quality settings. `2 Add photos.bat` does the same thing without the app.
+On Windows, download `FootageFinderSetup.exe` from the latest release and open it. It installs everything and adds
+**Footage Finder** to the Start menu. In the app, select **Setup** > **Add folder**. The first time, the app downloads
+its models (about 2 GB, plus 2.6 GB if the computer has an NVIDIA card). To build the installer, run the
+**Windows installer** workflow on GitHub.
+
 To install from a terminal instead, follow these steps.
 
 1. Install [Python](https://www.python.org/downloads/), copy this folder to the computer without `.venv`, and open a terminal in it.
