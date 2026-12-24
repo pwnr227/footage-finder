@@ -179,12 +179,13 @@ function side(m, player) {
       <div class="minimap"></div>` : '<div class="path">Unknown</div>'}
     <div class="acts">${m.loc_src === 'guess' ? '<button id="yes">Correct</button><button id="no">Not here</button>' : ''}${m.loc_src === 'gps' ? '' : `<button id="move">${m.lat != null ? 'Move' : 'Set place'}</button>`}</div>
     <div class="acts"><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
-    ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<div class="who"><a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}" title="Show everything with this person"><img alt="" src="/face/${x.face}"></a><input data-person="${x.id}" value="${esc(x.name)}" placeholder="Add a name" aria-label="Name of this person"></div>`).join('') : ''}
+    ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<div class="who"><a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}" title="Show everything with this person"><img alt="" src="/face/${x.face}"></a><input data-person="${x.id}" value="${esc(x.name)}" placeholder="Add a name" aria-label="Name of this person"><button data-hide="${x.id}" title="Move to Hidden people">Not relevant</button></div>`).join('') : ''}
     <h2>Your keywords</h2><div>${kw.map(k => `<span class="chip">${esc(k)}<button data-kw="${esc(k)}" aria-label="Remove ${esc(k)}">×</button></span>`).join('')}</div>
     <form id="kw"><input placeholder="Add a keyword" aria-label="Add a keyword" style="border:0;border-bottom:1px solid var(--line);background:none;padding:4px 0;width:100%"></form>
     ${sec('Actions', m.tags.action)}${sec('In the picture', [...new Set([...(m.tags.detail || []), ...(m.tags.picture || [])])])}${sec('Sounds', m.tags.sound)}
     ${m.speech.length ? '<h2>Said</h2><div class="said">' + m.speech.map(s => `<p data-t="${s.t}"><time>${clock(s.t)}</time>${esc(s.text)}</p>`).join('') + '</div>' : ''}`;
   el.querySelectorAll('[data-person]').forEach(i => naming(i, +i.dataset.person, async () => side(await api('/api/media/' + id), player)));
+  el.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => { await api(`/api/people/${b.dataset.hide}/hidden`, { hidden: true }); toast('Moved to Hidden people'); side(await api('/api/media/' + id), player) });
   $('#heart').onclick = () => save({ favorite: !m.favorite });
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };
   $('#dl').onclick = () => { location.href = `/file/${id}?download=true` };
@@ -248,12 +249,20 @@ function naming(input, id, done) {          // saves on Enter, or when you leave
 }
 async function people(p, me) {
   q.value = '';
-  const ps = await api('/api/people'); if (me !== run) return;
-  main.innerHTML = ps.length ? '<p style="color:var(--dim)">Name someone to search for them. Give two groups the same name to merge them. To name someone who appears only once, open the photo.</p><div class="faces"></div>' : '<div class="empty"><h1>No people yet</h1><p>People appear here when the same face turns up more than once. To name someone who appears only once, open the photo.</p></div>';
+  const hidden = p.get('hidden') === '1';
+  const [ps, other] = await Promise.all([api('/api/people?hidden=' + hidden), hidden ? [] : api('/api/people?hidden=true')]); if (me !== run) return;
+  const link = n => `<a class="link" href="#/people?hidden=1">Hidden people (${n})</a>`; let count = other.length;
+  main.innerHTML = hidden
+    ? `<p><a class="link" href="#/people">‹ All people</a></p><p class="hint">${ps.length ? 'These people don’t appear elsewhere in the app. Their photos stay in your library.' : 'No one is hidden.'}</p><div class="faces"></div>`
+    : `<p class="hint">${ps.length ? 'Name someone to search for them. Give two groups the same name to merge them. To name someone who appears only once, open the photo.' : 'People appear here when the same face turns up more than once. To name someone who appears only once, open the photo.'}</p><p id="hiddenlink">${count ? link(count) : ''}</p><div class="faces"></div>`;
   for (const x of ps) {
     const d = document.createElement('div'); d.className = 'person';
-    d.innerHTML = `<a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}"><img loading="lazy" alt="${esc(x.name || 'Unnamed person')}" src="/face/${x.face}"></a><input value="${esc(x.name)}" placeholder="Add a name" aria-label="Name"><small>${x.items} ${x.items === 1 ? 'item' : 'items'}</small>`;
-    naming(d.querySelector('input'), x.id, r => r.merged && route());
+    d.innerHTML = `<a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}"><img loading="lazy" alt="${esc(x.name || 'Unnamed person')}" src="/face/${x.face}"></a>${hidden ? `<div>${esc(x.name || 'Unnamed')}</div>` : `<input value="${esc(x.name)}" placeholder="Add a name" aria-label="Name">`}<small>${x.items} ${x.items === 1 ? 'item' : 'items'}</small><button class="rel">${hidden ? 'Show again' : 'Not relevant'}</button>`;
+    if (!hidden) naming(d.querySelector('input'), x.id, r => r.merged && route());
+    d.querySelector('.rel').onclick = async () => {
+      await api(`/api/people/${x.id}/hidden`, { hidden: !hidden }); d.remove(); toast(hidden ? 'Back in People' : 'Moved to Hidden people');
+      if (!hidden && $('#hiddenlink')) $('#hiddenlink').innerHTML = link(++count);
+    };
     $('.faces').append(d);
   }
 }

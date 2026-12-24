@@ -154,12 +154,13 @@ class People:
     def tidy(self, limit=0.6):
         """Merge groups that drifted together, keeping names."""
         names = dict(self.con.execute("SELECT id, name FROM people").fetchall())
+        hidden = {r[0] for r in self.con.execute("SELECT id FROM people WHERE hidden=1")}
         while len(self.ids) > 1:
             c = np.stack(self.sums)
             c = c / np.linalg.norm(c, axis=1, keepdims=True)
             s = np.triu(c @ c.T, 1)
             for i, j in zip(*np.nonzero(s)):
-                if names.get(self.ids[i]) and names.get(self.ids[j]):
+                if (names.get(self.ids[i]) and names.get(self.ids[j])) or (self.ids[i] in hidden) != (self.ids[j] in hidden):
                     s[i, j] = 0
             i, j = np.unravel_index(s.argmax(), s.shape)
             if s[i, j] < limit:
@@ -244,8 +245,8 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
         con.execute("DELETE FROM state WHERE key='siglip'")
         db.bump(con, "vec_reset")
     if "faces" in redo:
-        con.execute("UPDATE facelist SET person_id=NULL WHERE person_id IN (SELECT id FROM people WHERE name IS NULL)")
-        con.execute("DELETE FROM people WHERE name IS NULL")
+        con.execute("UPDATE facelist SET person_id=NULL WHERE person_id IN (SELECT id FROM people WHERE name IS NULL AND hidden=0)")
+        con.execute("DELETE FROM people WHERE name IS NULL AND hidden=0")
     con.commit()
 
     want = [s for s in ("scrub", "tag", "meaning", "faces") if s in steps]

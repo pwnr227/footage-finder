@@ -94,7 +94,7 @@ def create_app(password=None, picker=None):
         m["frames"] = [dict(r) for r in con.execute("SELECT id, t FROM frames WHERE media_id=? ORDER BY t", (mid,))]
         m["people"] = [dict(r) for r in con.execute(
             """SELECT p.id, p.name, MIN(f.id) AS face FROM facelist f JOIN people p ON p.id=f.person_id
-               WHERE f.media_id=? GROUP BY p.id ORDER BY COUNT(*) DESC""", (mid,))]
+               WHERE f.media_id=? AND p.hidden=0 GROUP BY p.id ORDER BY COUNT(*) DESC""", (mid,))]
         if m["loc_from"]:
             src = con.execute("SELECT id, name FROM media WHERE id=?", (m["loc_from"],)).fetchone()
             m["loc_from"] = dict(src) if src else None
@@ -155,12 +155,22 @@ def create_app(password=None, picker=None):
 
     # --- People ---
     @app.get("/api/people")
-    def people():
+    def people(hidden: bool = False):
         return [dict(r) for r in con.execute(
             """SELECT p.id, p.name, COUNT(DISTINCT f.media_id) AS items, COUNT(*) AS seen,
                  (SELECT id FROM facelist WHERE person_id=p.id ORDER BY quality DESC LIMIT 1) AS face
                FROM people p JOIN facelist f ON f.person_id=p.id JOIN media m ON m.id=f.media_id AND m.missing=0
-               GROUP BY p.id HAVING p.name IS NOT NULL OR COUNT(*)>1 ORDER BY p.name IS NULL, items DESC, seen DESC LIMIT 500""")]
+               WHERE p.hidden=? GROUP BY p.id HAVING p.hidden OR p.name IS NOT NULL OR COUNT(*)>1 ORDER BY p.name IS NULL, items DESC, seen DESC LIMIT 500""", (int(hidden),))]
+
+    @app.post("/api/people/{pid}/hidden")
+    def hide_person(pid: int, body: dict = Body(...)):
+        """Hide a person who isn't relevant. New photos of them stay hidden too."""
+        with write:
+            n = con.execute("UPDATE people SET hidden=? WHERE id=?", (int(bool(body.get("hidden"))), pid)).rowcount
+            con.commit()
+        if not n:
+            raise HTTPException(404, "No such person")
+        return {"id": pid, "hidden": bool(body.get("hidden"))}
 
     @app.post("/api/people/{pid}")
     def name_person(pid: int, body: dict = Body(...)):
@@ -172,6 +182,7 @@ def create_app(password=None, picker=None):
             if same:
                 from .index import merge_people
                 merge_people(con, pid, same[0])
+                con.execute("UPDATE people SET hidden=0 WHERE id=?", (same[0],))
                 pid = same[0]
             else:
                 con.execute("UPDATE people SET name=? WHERE id=?", (name, pid))

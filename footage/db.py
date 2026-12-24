@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS tags(
   UNIQUE(media_id, type, name));
 CREATE TABLE IF NOT EXISTS speech(media_id INT REFERENCES media(id) ON DELETE CASCADE, t REAL, text TEXT);
 CREATE INDEX IF NOT EXISTS speech_media ON speech(media_id);
-CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT, hidden INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS facelist(
   id INTEGER PRIMARY KEY, media_id INT REFERENCES media(id) ON DELETE CASCADE,
   frame_id INT REFERENCES frames(id) ON DELETE CASCADE, person_id INT REFERENCES people(id),
@@ -48,6 +48,12 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    if "hidden" not in [r[1] for r in con.execute("PRAGMA table_info(people)")]:  # an index from before 0.4
+        try:
+            con.execute("ALTER TABLE people ADD COLUMN hidden INT DEFAULT 0")
+        except sqlite3.OperationalError as e:
+            if "duplicate" not in str(e):  # another thread got there first
+                raise
     return con
 
 

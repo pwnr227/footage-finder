@@ -238,3 +238,42 @@ def test_groups_merged_in_the_app_while_indexing(con):
         con.execute("INSERT INTO facelist(media_id, person_id, quality, emb) VALUES(?,?,1,?)", (a, pid, e.tobytes()))
     merge_people(con, y, x)
     assert p.assign(e2, True) == x
+
+
+def test_hidden_people(con):
+    from fastapi.testclient import TestClient
+    from footage.index import People
+    from footage.server import create_app
+    a, b = add(con, "a.jpg", vec=[1, 0]), add(con, "b.jpg", vec=[1, 0])
+    e = np.array([1, 0, 0], np.float32)
+    near = np.array([.8, .6, 0], np.float32)
+    for pid, emb in ((1, e), (2, near)):
+        con.execute("INSERT INTO people(id) VALUES(?)", (pid,))
+        for mid in (a, b):
+            con.execute("INSERT INTO facelist(media_id, person_id, quality, emb) VALUES(?,?,1,?)", (mid, pid, emb.tobytes()))
+    con.commit()
+    c = TestClient(create_app())
+    ids = lambda **kw: [p["id"] for p in c.get("/api/people", params=kw).json()]
+    c.post("/api/people/1/hidden", json={"hidden": True})
+    assert ids() == [2] and ids(hidden=True) == [1]
+    assert [p["id"] for p in c.get(f"/api/media/{a}").json()["people"]] == [2]
+    assert c.get("/api/search").json()["total"] == 2  # photos stay in the library
+    p = People(con, 0.45)
+    assert p.assign(e, True) == 1  # new photos of them stay hidden
+    p.tidy()
+    con.commit()
+    assert ids() == [2] and ids(hidden=True) == [1]  # not merged with someone visible
+    c.post("/api/people/1/hidden", json={"hidden": False})
+    assert sorted(ids()) == [1, 2]
+
+
+def test_older_index_is_upgraded(tmp_path, monkeypatch):
+    import sqlite3
+    from footage import config, db
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    old = sqlite3.connect(tmp_path / "index.db")
+    old.execute("CREATE TABLE people(id INTEGER PRIMARY KEY, name TEXT)")
+    old.execute("INSERT INTO people VALUES(1, 'Ana')")
+    old.commit()
+    old.close()
+    assert tuple(db.connect().execute("SELECT name, hidden FROM people").fetchone()) == ("Ana", 0)

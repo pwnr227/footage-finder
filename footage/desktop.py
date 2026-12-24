@@ -24,7 +24,8 @@ def _already_open():
     u.FindWindowW.restype = ctypes.c_void_p
     h = u.FindWindowW(None, TITLE)
     if h:
-        u.ShowWindow(ctypes.c_void_p(h), 9)
+        if u.IsIconic(ctypes.c_void_p(h)):  # minimized
+            u.ShowWindow(ctypes.c_void_p(h), 9)
         u.SetForegroundWindow(ctypes.c_void_p(h))
     return True
 
