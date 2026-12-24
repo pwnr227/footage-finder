@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
-from . import config, db, media, models, places, unreal
+from . import cleanup, config, db, media, models, places, sorter, unreal
 
 STEPS = ("scrub", "tag", "meaning", "story", "faces")
 
@@ -54,30 +54,39 @@ def scan(con, roots):
             raise SystemExit(f"Not a folder: {root}")
         pre = inside(root)
         have = {r["path"]: r for r in con.execute(
-            "SELECT id, path, size, mtime, missing FROM media WHERE substr(path,1,?)=?", (len(pre), pre))}
-        seen, report = set(), {}
-        for path, kind in media.walk(root, report):
+            "SELECT id, path, size, mtime, missing, scrub FROM media WHERE substr(path,1,?)=?", (len(pre), pre))}
+        seen, report, cloud = set(), {}, 0
+        for n, (path, kind) in enumerate(media.walk(root, report)):
+            if n % 200 == 0:
+                _check_pause(con)
             try:
                 s = os.stat(path)
             except OSError:
                 continue
             seen.add(path)
             old = have.get(path)
+            if media.online_only(s):
+                if not old or not old["scrub"]:
+                    cloud += 1
+                if old is None:
+                    continue
             if old is None:
                 con.execute("INSERT INTO media(path, folder, name, kind, size, mtime) VALUES(?,?,?,?,?,?)",
                             (path, os.path.dirname(path), os.path.basename(path), kind, s.st_size, s.st_mtime))
                 added += 1
             elif old["size"] != s.st_size or abs(old["mtime"] - s.st_mtime) > 2:
                 con.execute("""UPDATE media SET size=?, mtime=?, missing=0, error=NULL,
-                    scrub=0, tag=0, meaning=0, story=0, faces=0 WHERE id=?""", (s.st_size, s.st_mtime, old["id"]))
+                    scrub=0, tag=0, meaning=0, story=0, faces=0, phash=NULL, digest=NULL WHERE id=?""", (s.st_size, s.st_mtime, old["id"]))
                 changed += 1
             elif old["missing"]:
                 con.execute("UPDATE media SET missing=0 WHERE id=?", (old["id"],))
             if (added + changed) % 200 == 199:
                 con.commit()
+        if cloud:
+            print(f"{cloud} files in {root} are only in the cloud. They're added after they've downloaded to this computer.")
         for e in report["errors"][:5]:
             print(f"Couldn't open a folder: {e}")
-        db.set_state(con, "scan:" + root, {"files": report["files"], "errors": report["errors"][:5], "found": len(seen),
+        db.set_state(con, "scan:" + root, {"files": report["files"], "errors": report["errors"][:5], "found": len(seen), "cloud": cloud,
                                            "other": sorted(report["other"], key=report["other"].get, reverse=True)[:4]})
         if not seen and have:
             print(f"{root} is empty but was indexed before. Is the drive mounted? Leaving its index alone.")
@@ -212,7 +221,8 @@ def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
     if not lock:
         raise SystemExit("Indexing is already running.")
     con = db.connect()
-    db.set_state(con, "stop", False)
+    if not os.environ.get("FOOTAGE_RUNNER"):  # the app clears this itself, so a Pause during startup counts
+        db.set_state(con, "stop", False)
     con.commit()
     try:
         _run(con, config.load(), roots, steps, list(redo), limit, retry)
@@ -222,6 +232,7 @@ def run(roots, steps=STEPS, redo=(), limit=None, retry=False):
     finally:
         con.rollback()
         db.set_state(con, "progress", None)
+        db.set_state(con, "current", None)
         con.commit()
         lock.close()
 
@@ -236,6 +247,7 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
         print(f"Scan: {a} new, {c} changed, {g} missing")
         known = db.get_state(con, "roots", [])
         db.set_state(con, "roots", sorted(set(known) | {os.path.realpath(r) for r in roots}))
+    _check_pause(con)
     used = db.get_state(con, "siglip")
     if used and used != cfg["siglip"] and "meaning" not in redo:
         print("The search model changed, so every item is analyzed again. Names and favorites are kept.")
@@ -259,9 +271,18 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
             AND ({' OR '.join(s + '=0' for s in want)}) ORDER BY mtime DESC {'LIMIT %d' % limit if limit else ''}""").fetchall()
         if todo:
             _main_pass(con, cfg, todo, set(want))
+    db.set_state(con, "current", None)
     n = places.update(con)
     if n:
         print(f"Updated {n} locations")
+    _check_pause(con)
+    if sorter.pending(con):
+        print("Sorting...", flush=True)
+        sorter.label_topics(con, lambda: sorter.Topics(models.Siglip(cfg["siglip"], text_only=True).texts))
+    print("Looking for copies and blurry photos...", flush=True)
+    cleanup.measure_new(con)
+    cleanup.exact_copies(con)
+    sorter.update(con)
     if "story" in steps and cfg["story"]:
         _story_pass(con, cfg, limit)
     bad = con.execute("SELECT COUNT(*) FROM media WHERE error IS NOT NULL AND missing=0").fetchone()[0]
@@ -269,10 +290,15 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
         print(f"{bad} files couldn't be read. List them with: footage status")
 
 
+_said = 0.0
+
+
 def _progress(con, step, i, n, t0):
     left = (time.time() - t0) / i * (n - i)
     db.set_state(con, "progress", {"step": step, "done": i, "total": n, "left": left, "at": time.time()})
-    if i == n or i % 10 == 0:
+    global _said
+    if i == n or i % 10 == 0 or time.time() - _said > 15:
+        _said = time.time()
         print(f"{step}: {i}/{n}, about {left / 60:.0f} min left", flush=True)
 
 
@@ -280,6 +306,19 @@ def _check_pause(con):
     con.commit()
     if db.get_state(con, "stop"):
         raise Paused
+
+
+def _in_cloud(path):
+    try:
+        return media.online_only(os.stat(path))
+    except OSError:
+        return False
+
+
+def _current(con, name):
+    """Lets the app show what it's busy with, so that a long video doesn't look like a freeze."""
+    db.set_state(con, "current", {"name": name, "at": time.time()})
+    con.commit()
 
 
 def _main_pass(con, cfg, todo, want):
@@ -293,7 +332,7 @@ def _main_pass(con, cfg, todo, want):
 
         def fill():
             while len(ahead) < cfg["decode_workers"] * 2 and (m := next(it, None)) is not None:
-                need = not m["scrub"] and "scrub" in want
+                need = not m["scrub"] and "scrub" in want and not _in_cloud(m["path"])
                 ahead.append((m, pool.submit(media.scrub, m["path"], m["kind"], cfg) if need else None))
 
         fill()
@@ -302,6 +341,7 @@ def _main_pass(con, cfg, todo, want):
                 pool.shutdown(wait=False, cancel_futures=True)
             _check_pause(con)
             m, job = ahead.popleft()
+            _current(con, m["name"])
             mid = m["id"]
             fill()
             try:
@@ -318,7 +358,7 @@ def _main_pass(con, cfg, todo, want):
                     emb = sig.images(ims)
                     con.executemany("UPDATE frames SET emb=? WHERE id=?",
                                     [(e.astype(np.float16).tobytes(), f[0]) for e, f in zip(emb, frames)])
-                    con.execute("UPDATE media SET meaning=1, judged=0 WHERE id=?", (mid,))
+                    con.execute("UPDATE media SET meaning=1, judged=0, topic=NULL WHERE id=?", (mid,))
                     db.set_state(con, "siglip", cfg["siglip"])
                     db.bump(con, "vec_version")
                     con.commit()
@@ -383,6 +423,7 @@ def _story_pass(con, cfg, limit):
     failures = 0
     for i, m in enumerate(todo, 1):
         _check_pause(con)
+        _current(con, m["name"])
         frames = load_frames(con, m["id"])
         pick = [frames[j] for j in np.unique(np.linspace(0, len(frames) - 1, min(12, len(frames))).astype(int))]
         try:

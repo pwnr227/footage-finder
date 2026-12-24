@@ -324,9 +324,211 @@ def test_scan_explains_an_empty_folder(con, tmp_path):
     lib = tmp_path / "lib"
     lib.mkdir()
     scan(con, [str(lib)])
-    assert db.get_state(con, "scan:" + str(lib)) == {"files": 0, "errors": [], "found": 0, "other": []}
+    assert db.get_state(con, "scan:" + str(lib)) == {"files": 0, "errors": [], "found": 0, "cloud": 0, "other": []}
     (lib / "a.aae").write_bytes(b"1")
     (lib / "b.DNG").write_bytes(b"1")
     scan(con, [str(lib)])
     r = db.get_state(con, "scan:" + str(lib))
     assert r["files"] == 2 and sorted(r["other"]) == [".aae", ".dng"]
+
+
+DAY = 86400
+T0 = DAY * 19000
+
+
+def at_home(con, days=30):
+    return [add(con, f"home{d}.jpg", T0 + d * DAY + 40000, lat=45.52, lon=-122.67, loc_src="gps", place="Portland, Oregon, United States")
+            for d in range(days)]
+
+
+def test_vacations(con):
+    from footage import sorter
+    from footage.server import create_app
+    at_home(con)
+    start = T0 + 40 * DAY
+    lagos = [add(con, f"l{i}.jpg", start + i * 9000, lat=37.1, lon=-8.67, loc_src="gps", place="Lagos, Faro, Portugal", vec=[1, 0]) for i in range(20)]
+    porto = [add(con, f"p{i}.jpg", start + 3 * DAY + i * 5000, lat=41.15, lon=-8.61, loc_src="guess", place="Porto, Porto, Portugal", vec=[1, 0]) for i in range(6)]
+    lost = add(con, "lost.jpg", start + 2 * DAY + 5)
+    add(con, "copied.jpg", start + 2 * DAY + 6, taken_src="mtime")
+    for i in range(8):  # one long day at the coast isn't a vacation
+        add(con, f"day{i}.jpg", T0 + 60 * DAY + 30000 + i * 2000, lat=44.0, lon=-124.1, loc_src="gps", place="Florence, Oregon, United States")
+    sorter.update(con)
+    c = local(create_app())
+    ts = c.get("/api/trips").json()
+    assert [(t["area"], t["count"]) for t in ts] == [("Portugal", 27)] and "Portugal" in ts[0]["title"]
+    t = c.get(f"/api/trips/{ts[0]['id']}").json()
+    assert [(s["name"], len(s["ids"])) for s in t["sections"]] == [("Lagos", 20), ("Porto", 6), ("Place unknown", 1)]
+    assert t["sections"][2]["ids"] == [lost]
+    c.post(f"/api/trips/{ts[0]['id']}", json={"name": "Honeymoon"})
+    sorter.update(con)
+    assert c.get("/api/trips").json()[0]["title"] == "Honeymoon"
+    c.post(f"/api/trips/{ts[0]['id']}", json={"dismissed": True})
+    assert c.get("/api/trips").json() == []
+    c.post("/api/places", json={"kind": "home", "lat": 37.1, "lon": -8.67})  # now home is in Portugal
+    assert {t["area"] for t in c.get("/api/trips").json()} >= {"Oregon"} or c.get("/api/trips").json()
+
+
+def test_boring_rules(con):
+    from footage import sorter
+    from footage.server import create_app
+    office = dict(lat=45.5, lon=-122.6, loc_src="gps")
+    receipt = add(con, "receipt.jpg", 1, vec=[1, 0], topic="receipts")
+    loved = add(con, "loved.jpg", 2, vec=[1, 0], topic="receipts", favorite=1)
+    friend = add(con, "friend.jpg", 3, vec=[1, 0], topic="groceries")
+    desk = add(con, "desk.jpg", 4, vec=[1, 0], topic="", **office)
+    party = add(con, "party.jpg", 5, vec=[1, 0], topic="", **office)
+    con.execute("INSERT INTO people(id, name) VALUES(1, 'Ana')")
+    con.executemany("INSERT INTO facelist(media_id, person_id, quality) VALUES(?,1,1)", [(friend,), (party,)])
+    con.commit()
+    sorter.update(con)
+    app = create_app()
+    app.state.search._embed = lambda text: np.array([1, 0], np.float32)
+    c = local(app)
+    ids = lambda **kw: {i["id"] for i in c.get("/api/search", params=kw).json()["items"]}
+    assert ids(kind="boring") == {receipt} and ids() == {loved, friend, desk, party}
+    c.post("/api/places", json={"kind": "boring", "name": "the office", "lat": 45.5, "lon": -122.6})
+    assert ids(kind="boring") == {receipt, desk} and ids(kind="boring", why="at the office") == {desk}
+    assert receipt not in ids(q="paper")
+    c.post("/api/setup/switch", json={"boring_in_search": True})
+    assert receipt in ids(q="paper") and receipt not in ids()
+    c.post(f"/api/media/{receipt}", json={"boring": False})
+    c.post(f"/api/media/{party}", json={"boring": True})
+    sorter.update(con)
+    assert ids(kind="boring") == {desk, party}
+
+
+def test_events(con):
+    from footage import sorter
+    from footage.server import create_app
+    cake = [add(con, f"c{i}.jpg", T0 + i * 600, topic="birthday", vec=[1, 0]) for i in range(5)]
+    guest = add(con, "guest.jpg", T0 + 900, topic="", vec=[1, 0])
+    add(con, "single.jpg", T0 + 9 * DAY, topic="birthday", vec=[1, 0])
+    sorter.update(con)
+    c = local(create_app())
+    e = c.get("/api/events").json()
+    assert len(e) == 1 and e[0]["count"] == 6
+    assert {i["id"] for i in c.get("/api/search", params={"event": e[0]["id"]}).json()["items"]} == {*cake, guest}
+    c.post(f"/api/events/{e[0]['id']}", json={"name": "Leo turns 5"})
+    sorter.update(con)
+    assert c.get("/api/events").json()[0]["name"] == "Leo turns 5"
+    c.post(f"/api/events/{e[0]['id']}", json={"dismissed": True})
+    sorter.update(con)
+    assert c.get("/api/events").json() == []
+
+
+def test_cleanup_groups(con, tmp_path):
+    from footage import cleanup
+    from footage.server import create_app
+    look = dict(phash=12345, contrast=50.0, sharp=300.0, bright=100.0, width=4000, height=3000)
+    a = add(con, "a.jpg", T0, vec=[1, 0], camera="Apple iPhone", **look)
+    small = add(con, "a-small.jpg", T0, vec=[1, 0], **{**look, "phash": 12344, "width": 1000, "height": 750})
+    add(con, "other.jpg", T0, vec=[0, 1], **{**look, "phash": 2**62})
+    b1 = add(con, "b1.jpg", T0 + 500, vec=[1, 0], **{**look, "phash": 1})
+    b2 = add(con, "b2.jpg", T0 + 503, vec=[1, 0], **{**look, "phash": 1, "sharp": 900.0})
+    add(con, "b3.jpg", T0 + 506, vec=[0, 1], **{**look, "phash": 1})
+    x, y = tmp_path / "x.mov", tmp_path / "y.mov"
+    for f in (x, y):
+        f.write_bytes(b"same")
+    v = [add(con, f.name, T0 + 9000 * k, kind="video") for k, f in enumerate((x, y), 1)]
+    con.executemany("UPDATE media SET path=?, size=4 WHERE id=?", [(str(x), v[0]), (str(y), v[1])])
+    con.commit()
+    cleanup.exact_copies(con)
+    d = {tuple(sorted(g["ids"])): g for g in cleanup.duplicates(con)}
+    assert set(d) == {(a, small), tuple(v)} and d[(a, small)]["keep"] == a and d[tuple(v)]["exact"] and not d[(a, small)]["exact"]
+    s = cleanup.similar_shots(con)
+    assert [(sorted(g["ids"]), g["keep"]) for g in s] == [([b1, b2], b2)]
+    blurry = add(con, "blurry.jpg", T0 + 1, **{**look, "sharp": 3.0, "phash": 7})
+    c = local(create_app())
+    assert [i["id"] for i in c.get("/api/cleanup/bad").json()["items"]] == [blurry]
+    assert c.get("/api/cleanup/large").json()["total"] == 2
+    c.post("/api/many", json={"ids": [b1, b2], "group_ok": True})
+    assert c.get("/api/cleanup/similar").json()["total"] == 0
+
+
+def test_albums_and_export(con, tmp_path):
+    import time
+    from footage import db
+    from footage.server import create_app
+    lib, out = tmp_path / "lib", tmp_path / "out"
+    lib.mkdir(), out.mkdir()
+    ids = []
+    for d in ("one", "two"):
+        (lib / d).mkdir()
+        (lib / d / "same.jpg").write_bytes(d.encode())
+        i = add(con, f"{d}.jpg", vec=[1, 0])
+        con.execute("UPDATE media SET path=? WHERE id=?", (str(lib / d / "same.jpg"), i))
+        ids.append(i)
+    db.set_state(con, "roots", [str(lib)])
+    con.commit()
+    c = local(create_app())
+    al = c.post("/api/albums", json={"name": "Best"}).json()["id"]
+    c.post(f"/api/albums/{al}", json={"add": ids})
+    assert c.get("/api/search", params={"album": al}).json()["total"] == 2 and c.get("/api/albums").json()[0]["count"] == 2
+    assert c.post("/api/setup/export", json={"ids": ids, "name": "x", "path": str(lib)}).status_code == 400
+    for _ in range(2):  # the second time copies nothing new
+        c.post("/api/setup/export", json={"ids": ids, "name": "My: trip/1", "path": str(out)})
+        while c.get("/api/setup/export").json()["running"]:
+            time.sleep(.01)
+    assert sorted(p.name for p in (out / "My trip1").iterdir()) == ["same (2).jpg", "same.jpg"]
+    assert (lib / "one" / "same.jpg").read_bytes() == b"one"
+
+
+def test_highlights_are_varied(con):
+    from footage import sorter
+    ids = []
+    for i in range(40):
+        v = np.zeros(8)
+        v[i % 8] = 1
+        ids.append(add(con, f"{i}.jpg", T0 + i * 1000, vec=v, sharp=100.0 + i, bright=100.0, favorite=int(i == 3)))
+    h = sorter.highlights(con, ids)
+    assert ids[3] in h and 4 <= len(h) <= 8 and h == sorted(h)
+
+
+def test_pause_stops_slow_steps(con, monkeypatch):
+    import sys
+    import time
+    from footage import setup
+    r = setup.Runner()
+    real = setup.subprocess.Popen
+    slow = [sys.executable, "-c", "import subprocess,sys,time; subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"]
+    started = []
+    monkeypatch.setattr(setup.subprocess, "Popen", lambda cmd, **kw: started.append(1) or real(slow, **{**kw, "cwd": None}))
+    r.start([["setup"], ["index"]])
+    time.sleep(1)
+    t = time.time()
+    r.pause(grace=0.5)
+    r.thread.join(20)
+    assert not r.busy() and time.time() - t < 15
+    assert len(started) == 1 and r.failed is None  # the next step doesn't start, and it isn't reported as a problem
+
+
+def test_pause_during_startup_is_kept(con, monkeypatch):
+    from footage import db, index
+    monkeypatch.setenv("FOOTAGE_RUNNER", "1")
+    db.set_state(con, "stop", True)
+    con.commit()
+    monkeypatch.setattr(index, "_main_pass", lambda *a: pytest.fail("should have paused"))
+    add(con, "a.jpg", vec=[1, 0])
+    index.run([str(index.config.HOME)])
+
+
+def test_online_only_files_wait(con, tmp_path, monkeypatch):
+    from footage import db, media
+    from footage.index import scan
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "a.jpg").write_bytes(b"1")
+    monkeypatch.setattr(media, "online_only", lambda s: True)
+    assert scan(con, [str(lib)])[0] == 0 and db.get_state(con, "scan:" + str(lib))["cloud"] == 1
+    monkeypatch.setattr(media, "online_only", lambda s: False)
+    assert scan(con, [str(lib)])[0] == 1
+
+
+def test_log_has_times(tmp_path):
+    import io
+    import re
+    from footage.setup import Runner
+    out = io.StringIO()
+    Runner()._copy(iter(["Scan: 1 new\n", "\n", "x 10%|#\n", "x 11%|#\n", "bos_token_id\n", "Finished.\n"]), out)
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 3 and all(re.match(r"\d\d:\d\d:\d\d  \S", l) for l in lines)

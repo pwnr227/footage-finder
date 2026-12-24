@@ -17,7 +17,7 @@ const go = (path, params = {}) => { const p = new URLSearchParams(Object.entries
 /* ---------- tiles ---------- */
 function tile(m, h, w) {
   const a = document.createElement('a'), ratio = Math.min(3, Math.max(.45, (m.width || 4) / (m.height || 3)));
-  a.className = 'tile'; a.href = `#/item/${m.id}` + (m.t ? `?t=${m.t.toFixed(1)}` : '');
+  a.className = 'tile' + (picked.has(m.id) ? ' picked' : ''); a.dataset.id = m.id; a.href = `#/item/${m.id}` + (m.t ? `?t=${m.t.toFixed(1)}` : '');
   a.style.height = h + 'px'; a.style.width = (w || h * ratio) + 'px';
   a.title = [m.note, m.said && `“${m.said}”`, m.name, m.place].filter(Boolean).join('\n');
   a.innerHTML = `<img loading="lazy" alt="${esc(m.name)}" src="/thumb/${m.frame}">` + (m.kind === 'video' ? `<span class="len">${clock(m.duration)}</span>` : '') + (m.favorite ? '<span class="fav">♥</span>' : '');
@@ -54,23 +54,25 @@ function grid(el, items, { days = false, height = ui.height } = {}) {   // rows 
 function onResize(f) { let t, w = innerWidth; const h = () => { if (innerWidth === w) return; w = innerWidth; clearTimeout(t); t = setTimeout(f, 120) }; addEventListener('resize', h); cleanup.push(() => { clearTimeout(t); removeEventListener('resize', h) }) }
 
 /* ---------- library and search ---------- */
-async function library(p, me) {
+async function library(p, me, v = {}) {
   const text = p.get('q') || ''; q.value = text;
   const person = p.get('person_id'), title = p.get('name');
-  main.innerHTML = `<div class="tools"><label><input type="checkbox" id="newest" ${ui.newest ? 'checked' : ''}> Newest first</label>
+  const kind = v.kind || (v.album || v.event ? '' : ui.kind);
+  main.innerHTML = `${v.lead || ''}<div class="tools"><label><input type="checkbox" id="newest" ${ui.newest ? 'checked' : ''}> Newest first</label>
     <label><input type="checkbox" id="hid" ${ui.hidden ? 'checked' : ''}> Include hidden</label>
-    <label><input type="checkbox" id="fav" ${ui.favorite ? 'checked' : ''}> Favorites</label><span id="count"></span>
+    <label><input type="checkbox" id="fav" ${ui.favorite ? 'checked' : ''}> Favorites</label><span id="count"></span><button id="select">Select</button>
     <div class="seg end">${[['', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['screenshot', 'Screenshots'], ...(autohide || ui.kind === 'unreal' ? [['unreal', 'Auto-hidden']] : [])].map(([k, n]) => `<button data-k="${k}" class="${ui.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
     <input type="range" id="size" min="90" max="340" value="${ui.height}" aria-label="Thumbnail size"></div>
     <div id="chips"></div><div id="boards"></div><div id="grid"></div><div id="more" style="height:1px"></div>`;
-  $('#newest').parentElement.hidden = !text;
+  $('#newest').parentElement.hidden = !text; main.querySelector('.seg').hidden = !!(v.kind || v.album || v.event);
+  $('#select').onclick = () => selection(!selecting); pickPage = { album: v.album, boring: v.kind === 'boring' };
   let items = [], total = 0, busy = false, done = false;
   if (text) $('#count').textContent = 'Searching…';
   const draw = () => grid($('#grid'), items, { days: !text || ui.newest });
   const load = async () => {
     if (busy || done) return; busy = true;
     const a = new URLSearchParams({ q: text, offset: items.length, limit: 120, newest: ui.newest, hidden: ui.hidden, favorite: ui.favorite });
-    if (ui.kind) a.set('kind', ui.kind); if (person) a.set('person_id', person); if (p.get('literal')) a.set('literal', 'true');
+    if (kind) a.set('kind', kind); for (const k of ['why', 'event', 'album']) if (v[k]) a.set(k, v[k]); if (person) a.set('person_id', person); if (p.get('literal')) a.set('literal', 'true');
     try {
       const r = await api('/api/search?' + a); if (me !== run) return;
       const first = !items.length; items.push(...r.items); total = r.total; done = !r.items.length || items.length >= total;
@@ -92,12 +94,12 @@ async function library(p, me) {
   $('#size').oninput = e => { localStorage.height = ui.height = +e.target.value; draw() };
   const io = new IntersectionObserver(e => e[0].isIntersecting && load(), { rootMargin: '800px' }); io.observe($('#more')); cleanup.push(() => io.disconnect());
   onResize(draw);
-  if (!text && !person) boards(me);
+  if (!text && !person && !v.kind && !v.album && !v.event) boards(me);
 }
 async function empty(text) {
   const s = await api('/api/status');
   $('#grid').className = '';
-  $('#grid').innerHTML = `<div class="empty">${!s.total ? '<h1>Nothing is indexed yet</h1><p>Choose the folders that hold your photos and videos.</p><p><a class="primary" href="#/setup">Open Setup</a></p>' : text ? '<h1>No matches</h1><p>Try describing what the shot looks like, such as “person running in a forest”.</p>' : '<h1>Nothing here</h1><p>No items match these filters.</p>'}</div>`;
+  $('#grid').innerHTML = `<div class="empty">${!s.total ? '<h1>Nothing is indexed yet</h1><p>Choose the folders that hold your photos and videos.</p><p><a class="primary" href="#/setup">Open Setup</a></p>' : text ? '<h1>No matches</h1><p>Try describing what the shot looks like, such as “person running in a forest”.</p>' : '<h1>Nothing here</h1><p>No pictures match. New photos are sorted when indexing finishes.</p>'}</div>`;
 }
 async function boards(me) {
   const [bs, s] = await Promise.all([api('/api/pins'), api('/api/status')]); if (me !== run) return;
@@ -173,13 +175,14 @@ function side(m, player) {
     ${m.taken_src === 'mtime' ? '<div class="path">Date comes from the file, so it might be wrong.</div>' : ''}
     <div class="path">${esc(m.path)}</div><div class="path">${[m.camera, m.width && `${m.width} × ${m.height}`, m.duration && clock(m.duration)].filter(Boolean).map(esc).join(' · ')}</div>
     ${m.unreal ? `<p class="hint">${m.real_ok ? 'You marked this as a real photo.' : `Looks like a ${esc(m.unreal)}${autohide ? ', so it’s hidden automatically' : ''}.`} <button class="link" id="real">${m.real_ok ? 'Undo' : 'This is a real photo'}</button></p>` : ''}
+    ${m.is_boring ? `<p class="hint">In Boring${m.boring && m.boring_user == null ? `: ${esc(m.boring)}` : ''}.</p>` : ''}
     ${m.caption ? `<p>${esc(m.caption)}</p>` : ''}
     <h2>${m.loc_src === 'guess' ? 'Maybe here' : 'Place'}</h2>
     ${m.lat != null ? `<div>${esc(m.place || `${m.lat.toFixed(3)}, ${m.lon.toFixed(3)}`)}</div>
       ${m.loc_src === 'guess' ? `<div class="path">No GPS in this file. ${m.loc_from ? `<a class="link" href="#/item/${m.loc_from.id}">${esc(m.loc_from.name)}</a> was taken ${m.loc_gap < 1 ? 'less than an hour' : m.loc_gap < 1.5 ? 'about an hour' : m.loc_gap < 36 ? `about ${Math.round(m.loc_gap)} hours` : `about ${Math.round(m.loc_gap / 24)} days`} apart.${m.loc_gap >= 36 ? ' Photos before and after were in the same area.' : ''}` : ''}</div>` : ''}
       <div class="minimap"></div>` : '<div class="path">Unknown</div>'}
     <div class="acts">${m.loc_src === 'guess' ? '<button id="yes">Correct</button><button id="no">Not here</button>' : ''}${m.loc_src === 'gps' ? '' : `<button id="move">${m.lat != null ? 'Move' : 'Set place'}</button>`}</div>
-    <div class="acts"><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
+    <div class="acts"><button id="alb">Add to album</button><button id="bor">${m.is_boring ? 'Keep out of Boring' : 'Move to Boring'}</button><button id="show">Show in folder</button><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
     ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<div class="who"><a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}" title="Show everything with this person"><img alt="" src="/face/${x.face}"></a><input data-person="${x.id}" value="${esc(x.name)}" placeholder="Add a name" aria-label="Name of this person"><button data-hide="${x.id}" title="Move to Hidden people">Not relevant</button></div>`).join('') : ''}
     <h2>Your keywords</h2><div>${kw.map(k => `<span class="chip">${esc(k)}<button data-kw="${esc(k)}" aria-label="Remove ${esc(k)}">×</button></span>`).join('')}</div>
     <form id="kw"><input placeholder="Add a keyword" aria-label="Add a keyword" style="border:0;border-bottom:1px solid var(--line);background:none;padding:4px 0;width:100%"></form>
@@ -189,6 +192,7 @@ function side(m, player) {
   el.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => { await api(`/api/people/${b.dataset.hide}/hidden`, { hidden: true }); toast('Moved to Hidden people'); side(await api('/api/media/' + id), player) });
   if ($('#real')) $('#real').onclick = () => save({ real: !m.real_ok });
   $('#heart').onclick = () => save({ favorite: !m.favorite });
+  $('#bor').onclick = () => save({ boring: !m.is_boring }); $('#show').onclick = () => showInFolder(id); $('#alb').onclick = () => addToAlbum([id]);
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };
   $('#dl').onclick = () => { location.href = `/file/${id}?download=true` };
   $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(m.path); toast('Path copied') } catch { prompt('Path', m.path) } };
@@ -276,7 +280,7 @@ async function setup(p, me) {
   main.innerHTML = `<div class="setup">
     <section><h1>Folders</h1><p class="hint">The app looks in these folders and everything inside them. It never changes your files.</p>
       <ul id="folders"></ul><button id="addf">Add folder…</button></section>
-    <section><h1>Indexing</h1><div id="run"></div></section>
+    <section><h1>Indexing</h1><div id="run"></div><label class="check"><input type="checkbox" data-sw="auto_check"> Check for new photos when the app opens, and every 30 minutes</label></section>
     <section><h1>Quality</h1>
       <div class="opt"><label for="s-search">Search model</label><select id="s-search"><option value="standard">Standard: fast</option><option value="best">Best: more accurate, slower, 4.5 GB download</option></select></div>
       <div class="opt"><label for="s-speech">Speech in videos</label><select id="s-speech"><option value="off">Off</option><option value="standard">Standard</option><option value="better">Better: slower, 0.5 GB download</option></select></div>
@@ -284,7 +288,10 @@ async function setup(p, me) {
       <div class="opt" id="modelrow"><label for="s-model">Description model</label><select id="s-model"></select></div>
       <div id="ollama" class="hint"></div><div id="effect" class="hint"></div><button id="save" class="primary">Save</button></section>
     <section><h1>Clean up</h1><label class="check"><input type="checkbox" id="unreal"> Hide screenshots, memes, drawings, and graphics automatically</label>
-      <p class="hint" id="unrealnote"></p></section>
+      <p class="hint" id="unrealnote"></p>
+      <label class="check"><input type="checkbox" data-sw="sort_boring"> Move everyday pictures, such as receipts and menus, to Boring</label>
+      <label class="check"><input type="checkbox" data-sw="boring_in_search"> Include Boring in searches</label></section>
+    <section><h1>Home and work</h1><div id="places"></div></section>
     <section id="errs"></section>
     <details><summary>Details</summary><p class="hint" id="comp"></p><pre id="log"></pre></details></div>
     <dialog id="pick"><h1>Add a folder</h1><form id="pathf"><input id="path" aria-label="Folder path" placeholder="Paste a path, or choose below" autocomplete="off" spellcheck="false"></form><div id="list"></div>
@@ -304,6 +311,8 @@ async function setup(p, me) {
     e.target.disabled = true; $('#unrealnote').textContent = 'Checking your pictures…';
     await act('/hide-unreal', { on: e.target.checked }); autohide = s.hide_unreal; e.target.disabled = false; draw();
   };
+  main.querySelectorAll('[data-sw]').forEach(c => { c.checked = s[c.dataset.sw]; c.onchange = async () => { await act('/switch', { [c.dataset.sw]: c.checked }); toast('Saved') } });
+  placesPanel($('#places'), me);
   let sig = '';
   const draw = () => {
     if (!$('#unreal').disabled) {
@@ -317,19 +326,23 @@ async function setup(p, me) {
       $('#folders').innerHTML = s.folders.map((f, i) => `<li><span><b>${esc(f.path)}</b><small>${esc(folderNote(f))}</small></span><button data-i="${i}" ${s.running ? 'disabled' : ''}>Remove</button></li>`).join('') || '<li class="hint">No folders yet.</li>';
       $('#folders').querySelectorAll('button').forEach(b => b.onclick = () => { const f = s.folders[b.dataset.i]; if (confirm(`Remove ${f.path} from the app?\n\nYour files stay where they are. The app forgets their index, favorites, and keywords.`)) act('/folders/remove', { path: f.path }) });
     }
-    const c = s.counts, pr = s.progress, last = s.log.at(-1) || '';
+    const c = s.counts, pr = s.progress, last = (s.log.at(-1) || '').replace(/^\d\d:\d\d:\d\d\s+/, ''), cu = s.current;
     const left = pr && (pr.left > 5400 ? `about ${Math.round(pr.left / 3600)} hours left` : pr.left > 90 ? `about ${Math.round(pr.left / 60)} minutes left` : 'almost done');
-    const title = s.running ? s.pausing ? 'Pausing after the current file…' : pr ? `${pr.step === 'Story' ? 'Writing descriptions' : 'Analyzing'}: ${pr.done.toLocaleString()} of ${pr.total.toLocaleString()}` : 'Getting ready…'
-      : s.failed ? s.failed : !s.folders.length ? 'Add a folder to begin.' : c.waiting || !c.total ? 'Ready to start.' : 'Up to date. Start again to check for new photos.';
-    const html = `<p class="now">${esc(title)}</p>${s.running ? `<progress ${pr ? `value="${pr.done}" max="${pr.total}"` : ''}></progress><p class="hint">${pr ? left : esc(last)}</p>` : s.failed ? `<p class="hint">${esc(last)}</p>` : ''}
+    const title = s.running ? s.pausing ? 'Pausing…' : pr ? `${pr.step === 'Story' ? 'Writing descriptions' : 'Analyzing'}: ${pr.done.toLocaleString()} of ${pr.total.toLocaleString()}` : 'Getting ready…'
+      : s.failed ? s.failed : s.paused && s.folders.length ? 'Paused. Finished photos are saved.' : !s.folders.length ? 'Add a folder to begin.' : c.waiting || !c.total ? 'Ready to start.' : 'Up to date. Start again to check for new photos.';
+    const html = `<p class="now">${esc(title)}</p>${s.running ? `<progress ${pr ? `value="${pr.done}" max="${pr.total}"` : ''}></progress><p class="hint">${pr ? left : esc(last)}${cu ? `<br>Working on ${esc(cu.name)}${cu.seconds > 20 ? ` for ${cu.seconds < 90 ? Math.round(cu.seconds / 5) * 5 + ' seconds' : Math.round(cu.seconds / 60) + ' minutes'}. Long videos take a while` : ''}` : ''}</p>` : s.failed ? `<p class="hint">${esc(last)}</p>` : ''}
       <p class="hint">${c.photos.toLocaleString()} photos, ${c.videos.toLocaleString()} videos${c.waiting ? `, ${c.waiting.toLocaleString()} waiting` : ''}${c.described ? `, ${c.described.toLocaleString()} described` : ''}${c.undescribed && s.settings.describe !== 'off' ? `, ${c.undescribed.toLocaleString()} without a description` : ''}.${s.rebuild && !s.running ? ' The new search model is used the next time you start.' : ''}${s.download.length && !s.running ? ' Starting goes online once to download the models you chose. Nothing about your photos is sent.' : ''}</p>
-      ${s.running ? `<button id="pause" ${s.pausing ? 'disabled' : ''}>Pause</button>` : `<button id="start" class="primary" ${s.folders.length ? '' : 'disabled'}>${c.waiting && c.total > c.waiting ? 'Continue' : 'Start'}</button>`}`;
+      ${s.running ? `<button id="pause" ${s.pausing ? 'disabled' : ''}>Pause</button>` : `<button id="start" class="primary" ${s.folders.length ? '' : 'disabled'}>${s.paused || (c.waiting && c.total > c.waiting) ? 'Continue' : 'Start'}</button>`}`;
     if ($('#run').dataset.h !== html) { $('#run').innerHTML = html; $('#run').dataset.h = html; }
     if ($('#start')) $('#start').onclick = async () => { if (dirty() && !await save()) return; act('/start') };
     if ($('#pause')) $('#pause').onclick = () => act('/pause');
     const eh = s.errors.length ? `<h1>${s.errors.length} ${s.errors.length === 1 ? 'file' : 'files'} couldn’t be read</h1><ul class="errs">${s.errors.map(e => `<li>${esc(e.path)}<small>${esc(e.error)}</small></li>`).join('')}</ul><button id="retry" ${s.running ? 'disabled' : ''}>Try these again</button>` : '';
     if ($('#errs').dataset.h !== eh) { $('#errs').innerHTML = eh; $('#errs').dataset.h = eh; if ($('#retry')) $('#retry').onclick = () => act('/start', { retry: true }) }
-    $('#log').textContent = s.log.join('\n'); changed();
+    const lg = $('#log'), text = s.log.join('\n');
+    if (lg.textContent !== text) {              // stay on the newest line, unless you scrolled up to read
+      const end = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 30; lg.textContent = text; if (end) lg.scrollTop = lg.scrollHeight;
+    }
+    changed();
     if (gotModel && !s.running) { gotModel = false; computer() }
   };
   let gotModel = false;
@@ -347,12 +360,15 @@ async function setup(p, me) {
   const folderNote = f => {
     const c = f.scan;
     if (!f.found) return 'Not found. Is the drive connected?';
-    if (f.items) return `${f.items.toLocaleString()} ${f.items === 1 ? 'item' : 'items'}`;
+    const cloud = c?.cloud ? `${c.cloud.toLocaleString()} more are only in the cloud. To include them, right-click the folder in File Explorer and choose “Always keep on this device”.` : '';
+    if (f.items) return `${f.items.toLocaleString()} ${f.items === 1 ? 'item' : 'items'}${cloud ? '. ' + cloud : ''}`;
+    if (cloud) return cloud.replace(' more', ' photos and videos');
     if (!c) return s.running ? 'Not checked yet' : 'Not checked yet. Select Start to look for photos.';
     if (c.errors.length) return `Windows couldn’t open this folder: ${c.errors[0]}`;
     if (!c.files) return 'This folder is empty. If it’s a cloud folder, check that the photos have finished syncing to this computer.';
     return `No photos or videos the app can read. Other files found: ${c.files.toLocaleString()}${c.other.length ? ` (${c.other.join(', ')})` : ''}.`;
   };
+  main.querySelector('details').ontoggle = () => { $('#log').scrollTop = $('#log').scrollHeight };
   /* folder picker */
   const pick = $('#pick'); let at = '';
   const open = async path => {
@@ -382,10 +398,14 @@ function route() {
 
   cleanup.splice(0).forEach(f => f()); mini?.remove(); mini = null; const me = ++run;
   const [path, qs] = location.hash.slice(2).split('?'), p = new URLSearchParams(qs), [page, id] = path.split('/');
+  if (selecting) selection(false); pickPage = {};
   $('#back').hidden = !location.hash || location.hash === '#/';
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + (page === 'item' ? '-' : page)));
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + ({ item: '-', trip: 'trips', event: 'events', album: 'albums' }[page] ?? page)));
   scrollTo(0, 0);
-  Promise.resolve(page === 'item' ? item(+id, p, me) : page === 'map' ? mapPage(p, me) : page === 'people' ? people(p, me) : page === 'setup' ? setup(p, me) : library(p, me)).catch(e => console.error(e));
+  Promise.resolve(page === 'item' ? item(+id, p, me) : page === 'map' ? mapPage(p, me) : page === 'people' ? people(p, me) : page === 'setup' ? setup(p, me)
+    : page === 'trips' ? trips(p, me) : page === 'trip' ? trip(+id, p, me) : page === 'events' ? events(p, me) : page === 'event' ? eventPage(+id, p, me)
+    : page === 'albums' ? albums(p, me) : page === 'album' ? albumPage(+id, p, me) : page === 'boring' ? boring(p, me) : page === 'cleanup' ? tidy(id, p, me)
+    : ['landscapes', 'pets', 'food'].includes(page) ? library(p, me, { kind: { landscapes: 'landscape', pets: 'animals', food: 'food' }[page] }) : library(p, me)).catch(e => console.error(e));
 }
 $('#form').onsubmit = e => { e.preventDefault(); go('', { q: q.value.trim() }) };
 q.oninput = () => { if (!q.value && location.hash.includes('q=')) go('') };

@@ -56,6 +56,7 @@ def main():
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     threading.Thread(target=app.state.warm_up, daemon=True).start()
+    threading.Thread(target=app.state.check_for_new, daemon=True).start()
     end = time.time() + 60
     while not server.started and time.time() < end:
         time.sleep(0.05)

@@ -63,6 +63,7 @@ def main():
         app = create_app(password)
         # Load the search model now, so that the first search is quick.
         threading.Thread(target=app.state.warm_up, daemon=True).start()
+        threading.Thread(target=app.state.check_for_new, daemon=True).start()
         print(f"Open http://{'localhost' if a.host in ('127.0.0.1', '0.0.0.0') else a.host}:{a.port}")
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
     elif a.cmd == "setup":

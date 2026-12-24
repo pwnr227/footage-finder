@@ -7,20 +7,26 @@
 <link rel="icon" href="/static/icon.ico">
 <link rel="stylesheet" href="/static/vendor/leaflet.css">
 <link rel="stylesheet" href="/static/vendor/MarkerCluster.css">
-<link rel="stylesheet" href="/static/style.css?v=4">
+<link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
 <header id="bar">
   <button id="back" class="icon" aria-label="Back" hidden>‹</button>
   <form id="form" role="search"><input id="q" type="search" placeholder="What are you searching for?" aria-label="Search" autocomplete="off" spellcheck="false"></form>
   <nav>
-    <a href="#/">Library</a><a href="#/map">Map</a><a href="#/people">People</a><a href="#/setup">Setup</a>
+    <a href="#/map">Map</a><a href="#/cleanup">Cleanup</a><a href="#/setup">Setup</a>
+  </nav>
+  <nav id="tabs" aria-label="Categories">
+    <a href="#/">Everything</a><a href="#/people">People</a><a href="#/trips">Vacations</a><a href="#/landscapes">Landscapes</a><a href="#/events">Events</a><a href="#/pets">Pets</a><a href="#/food">Food</a><a href="#/albums">Albums</a><a href="#/boring">Boring</a>
   </nav>
 </header>
 <main id="main"></main>
+<div id="selbar" hidden></div>
+<dialog id="ask"></dialog>
 <div id="toast" role="status"></div>
 <script src="/static/vendor/leaflet.js"></script>
 <script src="/static/vendor/leaflet.markercluster.js"></script>
-<script src="/static/app.js?v=6"></script>
+<script src="/static/pages.js?v=7"></script>
+<script src="/static/app.js?v=7"></script>
 </body>
 </html>

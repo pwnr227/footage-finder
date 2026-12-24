@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import config, db, media, models, places
+from . import cleanup, config, db, index, media, models, places, sorter
 from .search import CARD, Search
 
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +29,12 @@ def create_app(password=None, picker=None):
     def warm_up():  # load the search model early, so that the first search is quick
         if db.get_state(con, "siglip"):
             find.query("warm up")
+            if not index.is_running() and (sorter.pending(con) or cleanup.measure_new(con) or not db.get_state(con, "sorted_once")):
+                # An index from an earlier version: sort it now, without analyzing anything again.
+                with write:
+                    sorter.label_topics(con, lambda: sorter.Topics(find.embed_all))
+                    db.set_state(con, "sorted_once", True)
+                    sorter.update(con)
 
     app.state.warm_up = warm_up
     write = threading.RLock()
@@ -79,9 +85,10 @@ def create_app(password=None, picker=None):
     @app.get("/api/search")
     def search(q: str = "", kind: str | None = None, person: str | None = None, person_id: int | None = None,
                place: str | None = None, start: float | None = None, end: float | None = None, hidden: bool = False,
-               favorite: bool = False, newest: bool = False, literal: bool = False, offset: int = 0, limit: int = 100):
+               favorite: bool = False, newest: bool = False, literal: bool = False, offset: int = 0, limit: int = 100,
+               trip: int | None = None, why: str | None = None, event: int | None = None, album: int | None = None):
         return find.query(q, kind, person_id if person_id is not None else person, place, start, end, hidden, favorite,
-                          newest, literal, offset, max(1, min(limit, 500)))
+                          newest, literal, offset, max(1, min(limit, 500)), trip, why, event, album)
 
     @app.get("/api/media/{mid}")
     def detail(mid: int):
@@ -90,6 +97,7 @@ def create_app(password=None, picker=None):
         for t in con.execute("SELECT type, name FROM tags WHERE media_id=? ORDER BY score DESC", (mid,)):
             tags.setdefault(t["type"], []).append(t["name"])
         m["tags"] = tags
+        m["is_boring"] = bool(con.execute(f"SELECT {db.BORING} FROM media m WHERE id=?", (mid,)).fetchone()[0])
         m["speech"] = [dict(r) for r in con.execute("SELECT t, text FROM speech WHERE media_id=? ORDER BY t", (mid,))]
         m["frames"] = [dict(r) for r in con.execute("SELECT id, t FROM frames WHERE media_id=? ORDER BY t", (mid,))]
         m["people"] = [dict(r) for r in con.execute(
@@ -113,6 +121,8 @@ def create_app(password=None, picker=None):
             for k in ("favorite", "hidden"):
                 if k in body:
                     con.execute(f"UPDATE media SET {k}=? WHERE id=?", (int(bool(body[k])), mid))
+            if "boring" in body:
+                con.execute("UPDATE media SET boring_user=? WHERE id=?", (int(bool(body["boring"])), mid))
             if "real" in body:
                 con.execute("UPDATE media SET real_ok=? WHERE id=?", (int(bool(body["real"])), mid))
             if "keywords" in body:
@@ -134,6 +144,7 @@ def create_app(password=None, picker=None):
             db.refresh_words(con, mid)
             if loc or "real" in body:
                 places.update(con)
+                sorter.update(con)
             con.commit()
         return detail(mid)
 
@@ -169,6 +180,7 @@ def create_app(password=None, picker=None):
         """Hide a person who isn't relevant. New photos of them stay hidden too."""
         with write:
             n = con.execute("UPDATE people SET hidden=? WHERE id=?", (int(bool(body.get("hidden"))), pid)).rowcount
+            sorter.update_boring(con)
             con.commit()
         if not n:
             raise HTTPException(404, "No such person")
@@ -190,8 +202,177 @@ def create_app(password=None, picker=None):
                 con.execute("UPDATE people SET name=? WHERE id=?", (name, pid))
             for (mid,) in con.execute("SELECT DISTINCT media_id FROM facelist WHERE person_id=?", (pid,)).fetchall():
                 db.refresh_words(con, mid)
+            sorter.update_boring(con)
             con.commit()
         return {"id": pid, "name": name, "merged": bool(same)}
+
+    # --- Events ---
+    @app.get("/api/events")
+    def events():
+        out = []
+        for e in con.execute("SELECT * FROM events WHERE dismissed=0 ORDER BY start DESC").fetchall():
+            ids = [r[0] for r in con.execute(f"""SELECT m.id FROM media m WHERE event=? AND missing=0 AND scrub=1 AND {db.visible(con)}
+                AND NOT {db.BORING} ORDER BY topic=? DESC, sharp DESC""", (e["id"], e["kind"]))]
+            if ids:
+                have = {c["id"]: c["frame"] for c in by_id(ids[:4])}
+                out.append({**dict(e), "count": len(ids), "covers": [have[i] for i in ids[:4] if have.get(i)]})
+        return out
+
+    @app.post("/api/events/{eid}")
+    def change_event(eid: int, body: dict = Body(...)):
+        with write:
+            if "name" in body:
+                con.execute("UPDATE events SET name=? WHERE id=?", (str(body["name"] or "").strip()[:120] or None, eid))
+            if "dismissed" in body:
+                con.execute("UPDATE events SET dismissed=? WHERE id=?", (int(bool(body["dismissed"])), eid))
+            con.commit()
+        return {}
+
+    # --- Albums ---
+    @app.get("/api/albums")
+    def albums():
+        out = []
+        for a in con.execute("""SELECT a.*, (SELECT COUNT(*) FROM album_items i JOIN media m ON m.id=i.media_id WHERE i.album_id=a.id AND m.missing=0) AS count
+                                FROM albums a ORDER BY created DESC""").fetchall():
+            ids = [r[0] for r in con.execute("SELECT media_id FROM album_items WHERE album_id=? LIMIT 4", (a["id"],))]
+            out.append({**dict(a), "covers": [c["frame"] for c in by_id(ids) if c["frame"]]})
+        return out
+
+    @app.post("/api/albums")
+    def new_album(body: dict = Body(...)):
+        with write:
+            aid = con.execute("INSERT INTO albums(name, created) VALUES(?,?)",
+                              (str(body.get("name") or "").strip()[:120] or "New album", time.time())).lastrowid
+            con.commit()
+        return {"id": aid}
+
+    @app.post("/api/albums/{aid}")
+    def change_album(aid: int, body: dict = Body(...)):
+        with write:
+            if not con.execute("SELECT 1 FROM albums WHERE id=?", (aid,)).fetchone():
+                raise HTTPException(404, "No such album")
+            if name := str(body.get("name") or "").strip()[:120]:
+                con.execute("UPDATE albums SET name=? WHERE id=?", (name, aid))
+            con.executemany("INSERT OR IGNORE INTO album_items SELECT ?, id FROM media WHERE id=?", [(aid, int(i)) for i in body.get("add", [])])
+            con.executemany("DELETE FROM album_items WHERE album_id=? AND media_id=?", [(aid, int(i)) for i in body.get("remove", [])])
+            con.commit()
+        return {}
+
+    @app.delete("/api/albums/{aid}")
+    def delete_album(aid: int):
+        with write:
+            con.execute("DELETE FROM albums WHERE id=?", (aid,))
+            con.commit()
+        return {}
+
+    @app.post("/api/many")
+    def many(body: dict = Body(...)):
+        """Change several items at once."""
+        sets = {"favorite": "favorite=?", "hidden": "hidden=?", "boring": "boring_user=?", "bad_ok": "bad_ok=?", "group_ok": "group_ok=?"}
+        ids = [int(i) for i in body.get("ids", [])]
+        with write:
+            for k, sql in sets.items():
+                if k in body:
+                    con.executemany(f"UPDATE media SET {sql} WHERE id=?", [(int(bool(body[k])), i) for i in ids])
+            con.commit()
+        return {"count": len(ids)}
+
+    # --- Cleanup ---
+    @app.get("/api/cleanup/{what}")
+    def tidy(what: str, offset: int = 0, limit: int = 40):
+        size = lambda ids: dict(con.execute(f"SELECT id, size FROM media WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall())
+        if what in ("duplicates", "similar"):
+            groups = cleanup.duplicates(con) if what == "duplicates" else cleanup.similar_shots(con)
+            out = groups[offset:offset + limit]
+            for g in out:
+                have, sizes = {c["id"]: c for c in by_id(g["ids"])}, size(g["ids"])
+                g["items"] = [{**have[i], "bytes": sizes[i]} for i in g.pop("ids") if i in have]
+            return {"total": len(groups), "bytes": sum(g["bytes"] for g in groups), "groups": out}
+        if what == "bad":
+            where, order = f"{cleanup.BAD} AND {db.visible(con)}", "m.taken DESC"
+        elif what == "large":
+            where, order = "m.kind='video' AND m.hidden=0", "m.size DESC"
+        else:
+            raise HTTPException(404)
+        total, amount = con.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0) FROM media m WHERE missing=0 AND scrub=1 AND {where}").fetchone()
+        rows = find._covers([dict(r) for r in con.execute(
+            f"SELECT {CARD} FROM media m WHERE m.missing=0 AND m.scrub=1 AND {where} ORDER BY {order} LIMIT ? OFFSET ?", (max(1, min(limit, 300)), offset))])
+        sizes = size([r["id"] for r in rows])
+        return {"total": total, "bytes": amount, "items": [{**r, "bytes": sizes[r["id"]]} for r in rows]}
+
+    # --- Vacations, boring pictures, and places ---
+    @app.get("/api/trips")
+    def trips():
+        out = []
+        for t in con.execute("SELECT * FROM trips ORDER BY start DESC").fetchall():
+            ids = [r[0] for r in con.execute(f"""SELECT m.id FROM media m WHERE trip=? AND missing=0 AND scrub=1 AND {db.visible(con)}
+                AND NOT {db.BORING} ORDER BY favorite DESC, topic='landscape' DESC, taken""", (t["id"],))]
+            if ids:
+                n = len(ids)
+                pick = list(dict.fromkeys([ids[0], ids[n // 3], ids[2 * n // 3], ids[-1]]))
+                have = {c["id"]: c["frame"] for c in by_id(pick)}
+                out.append({**dict(t), "count": n, "covers": [have[i] for i in pick if have.get(i)]})
+        return out
+
+    @app.get("/api/trips/{tid}")
+    def trip(tid: int):
+        t = con.execute("SELECT * FROM trips WHERE id=?", (tid,)).fetchone()
+        if not t:
+            raise HTTPException(404, "No such trip")
+        rows = con.execute(f"""SELECT m.id, m.place FROM media m WHERE trip=? AND missing=0 AND scrub=1 AND {db.visible(con)}
+                               AND NOT {db.BORING} ORDER BY taken, id""", (tid,)).fetchall()
+        return {**dict(t), "highlights": sorter.highlights(con, [r["id"] for r in rows]), "sections": [{"name": k, "ids": v} for k, v in sorter.trip_sections(rows).items()]}
+
+    @app.post("/api/trips/{tid}")
+    def change_trip(tid: int, body: dict = Body(...)):
+        """Rename a trip, or say that it wasn't a vacation. Kept when trips are worked out again."""
+        t = con.execute("SELECT * FROM trips WHERE id=?", (tid,)).fetchone()
+        if not t:
+            raise HTTPException(404, "No such trip")
+        with write:
+            for r in con.execute("SELECT rowid AS i, * FROM trip_rules").fetchall():
+                if sorter._overlaps(t, r):
+                    con.execute("DELETE FROM trip_rules WHERE rowid=?", (r["i"],))
+            con.execute("INSERT INTO trip_rules VALUES(?,?,?,?)", (t["start"], t["end"], str(body.get("name") or "").strip()[:120] or None,
+                                                                  int(bool(body.get("dismissed")))))
+            sorter.update_trips(con)
+            con.commit()
+        return {}
+
+    @app.get("/api/boring")
+    def boring():
+        return [dict(r) for r in con.execute(f"""SELECT COALESCE(boring, 'your choice') AS why, COUNT(*) AS n FROM media m
+            WHERE missing=0 AND scrub=1 AND {db.visible(con)} AND {db.BORING} GROUP BY 1 ORDER BY n DESC""")]
+
+    @app.get("/api/places")
+    def spots():
+        out = sorter.frequent_places(con)
+        for p in out:
+            p["covers"] = [c["frame"] for c in by_id(p.pop("samples")) if c["frame"]]
+        return {"frequent": out, "home": sorter.marked(con, "home"), "boring": sorter.marked(con, "boring"),
+                "home_guess": db.get_state(con, "home_guess")}
+
+    @app.post("/api/places")
+    def mark(body: dict = Body(...)):
+        kind = body.get("kind")
+        if kind not in ("home", "boring"):
+            raise HTTPException(400, "Unknown kind of place")
+        lat, lon = float(body["lat"]), float(body["lon"])
+        name = str(body.get("name") or "").strip()[:60] or ("home" if kind == "home" else "work")
+        with write:
+            for s in sorter.marked(con, "home") + sorter.marked(con, "boring"):
+                if sorter.km(lat, lon, s["lat"], s["lon"]) < sorter.PLACE_KM:
+                    con.execute("DELETE FROM spots WHERE id=?", (s["id"],))
+            con.execute("INSERT INTO spots(kind, name, lat, lon) VALUES(?,?,?,?)", (kind, name, lat, lon))
+            sorter.update(con)
+        return {}
+
+    @app.delete("/api/places/{sid}")
+    def unmark(sid: int):
+        with write:
+            con.execute("DELETE FROM spots WHERE id=?", (sid,))
+            sorter.update(con)
+        return {}
 
     # --- Pins ---
     @app.get("/api/pins")
@@ -317,8 +498,9 @@ def create_app(password=None, picker=None):
               SUM(story AND kind='video') AS story, SUM(error IS NOT NULL) AS errors,
               MIN(taken) AS oldest, MAX(taken) AS newest FROM media WHERE missing=0""").fetchone())
         p = db.get_state(con, "progress")
-        r["progress"] = p if p and time.time() - p["at"] < 600 else None
+        r["progress"] = p if p and time.time() - p["at"] < 600 and index.is_running() else None
         r["offline"] = offline
+        r["boring_in_search"] = bool(db.get_state(con, "boring_in_search", False))
         r["hide_unreal"] = bool(db.get_state(con, "hide_unreal"))
         r["roots"] = db.get_state(con, "roots", [])
         return r
@@ -326,6 +508,7 @@ def create_app(password=None, picker=None):
     from .setup import router
     setup = router(con, write, picker, find)
     app.state.runner = setup.runner
+    app.state.check_for_new = setup.check_for_new
     app.include_router(setup)
 
     @app.exception_handler(sqlite3.OperationalError)

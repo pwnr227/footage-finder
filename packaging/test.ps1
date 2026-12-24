@@ -46,11 +46,13 @@ Add-Type -AssemblyName System.Windows.Forms
 Wait-Job $job -Timeout 20 | Out-Null
 $got = Receive-Job $job; "Dialog result: $got"
 if ("$got" -notmatch '"path":\s*""') { Fail "Canceling the folder dialog didn't work" }
+Copy-Item "$lib\coffee.png" "$lib\cloud.png"; attrib +O "$lib\cloud.png"  # looks like an online-only iCloud file
 Post "/api/setup/folders" @{ path = $lib } | Out-Null
 Post "/api/setup/start" @{} | Out-Null
 foreach ($i in 1..400) { Start-Sleep 2; $s = Invoke-RestMethod "$u/api/setup"; if ($i -eq 5) { Shot "2-running" }; if (-not $s.running) { break } }
 $s | ConvertTo-Json -Depth 5
 if ($s.running -or $s.failed -or $s.counts.waiting -or $s.errors.Count -or $s.counts.total -ne 6) { Fail "Indexing didn't finish" }
+if ($s.folders[0].scan.cloud -ne 1) { Fail "The online-only file wasn't skipped" }
 $r = Invoke-RestMethod "$u/api/search?q=cat"
 if ($r.items[0].name -ne "chelsea.png") { Fail "Search is wrong" }
 $people = Invoke-RestMethod "$u/api/people"

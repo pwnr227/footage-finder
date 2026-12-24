@@ -68,6 +68,21 @@ To install from a terminal instead, follow these steps.
 Files without GPS get a "maybe" location from the closest item taken the same day or within 12 hours. Up to 3 days away,
 the items before and after must be in the same area. You can confirm, reject, or move it.
 
+### Sorting
+
+After indexing, the app sorts pictures into tabs. It reuses the search vectors, so files aren't analyzed again.
+
+| Tab | What's in it |
+| --- | --- |
+| Vacations | Two or more days of photos more than 80 km from home, split by town. Home is where you take photos on the most days, or the place that you mark in **Setup** |
+| Events | Several photos of a birthday, wedding, holiday, concert, or graduation taken close together |
+| Landscapes, Pets, Food | Pictures that look like one of these |
+| Boring | Groceries, screens, parking, and documents such as receipts and menus, plus most pictures from places that you mark as boring. Favorites and people stay out |
+
+**Cleanup** suggests duplicates, similar shots, blurry or dark photos, and large videos. The app never deletes or moves library files.
+
+iCloud and OneDrive files that are only online are skipped until they're on the computer.
+
 ### Turn on the story step
 
 The story step is optional and needs [Ollama](https://ollama.com) on the same computer:

@@ -22,6 +22,11 @@ SKIP_DIRS = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "lost+found", "n
 THUMB = 512
 
 
+def online_only(st):
+    """True for iCloud or OneDrive files that aren't on this computer. Reading one waits for a download, maybe forever."""
+    return bool(getattr(st, "st_file_attributes", 0) & (0x1000 | 0x40000 | 0x400000))  # offline, recall on open, recall on read
+
+
 def walk(root, report=None):
     """Yield (path, kind). Notes in `report` what was seen, to explain a folder that looks empty."""
     report = {} if report is None else report

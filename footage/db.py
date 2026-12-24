@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS boards(id INTEGER PRIMARY KEY, title TEXT, created RE
 CREATE TABLE IF NOT EXISTS pins(
   board_id INT REFERENCES boards(id) ON DELETE CASCADE,
   media_id INT REFERENCES media(id) ON DELETE CASCADE, t REAL, note TEXT);
+CREATE TABLE IF NOT EXISTS spots(id INTEGER PRIMARY KEY, kind TEXT, name TEXT, lat REAL, lon REAL);
+CREATE TABLE IF NOT EXISTS trips(id INTEGER PRIMARY KEY, start REAL, end REAL, title TEXT, area TEXT);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, start REAL, end REAL, kind TEXT, name TEXT, dismissed INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS album_items(
+  album_id INT REFERENCES albums(id) ON DELETE CASCADE, media_id INT REFERENCES media(id) ON DELETE CASCADE, UNIQUE(album_id, media_id));
+CREATE TABLE IF NOT EXISTS trip_rules(start REAL, end REAL, name TEXT, dismissed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value);
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body, tokenize='porter unicode61 remove_diacritics 2');
 """
@@ -49,7 +56,10 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
     for table, column in (("people", "hidden INT DEFAULT 0"), ("media", "unreal TEXT"), ("media", "judged INT DEFAULT 0"),
-                          ("media", "real_ok INT DEFAULT 0")):  # added after the first release
+                          ("media", "real_ok INT DEFAULT 0"), ("media", "topic TEXT"), ("media", "boring TEXT"),
+                          ("media", "boring_user INT"), ("media", "trip INT"), ("media", "event INT"), ("media", "phash INT"),
+                          ("media", "sharp REAL"), ("media", "bright REAL"), ("media", "contrast REAL"), ("media", "digest BLOB"),
+                          ("media", "bad_ok INT DEFAULT 0"), ("media", "group_ok INT DEFAULT 0")):  # added after the first release
         if column.split()[0] not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:
             try:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -95,6 +105,10 @@ def bump(con, key):
 
 
 UNREAL = "(m.unreal IS NOT NULL AND m.real_ok=0)"
+
+
+# The user's own choice wins, and favorites are never boring.
+BORING = "(m.favorite=0 AND COALESCE(m.boring_user, m.boring IS NOT NULL))"
 
 
 def visible(con):

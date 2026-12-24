@@ -1,7 +1,10 @@
 """Everything behind the Setup page: folders, settings, and the background indexer."""
 import os
 import shutil
+import signal
+import time
 import string
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -9,10 +12,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import config, db, gpu, index, models, unreal
+from . import cleanup, config, db, gpu, index, models, unreal
 
 SEARCH = {"standard": config.DEFAULTS["siglip"], "best": "google/siglip2-so400m-patch14-384"}
 SPEECH = {"off": "", "standard": "base", "better": "small"}
+
+
+NOISE = ("token_id", "Warning", "warnings.warn", "[ WARN", "Loading weights")
 
 
 class Runner:
@@ -20,6 +26,7 @@ class Runner:
 
     def __init__(self):
         self.lock, self.thread, self.failed, self.proc = threading.Lock(), None, None, None
+        self.cancelled = False
 
     @property
     def log(self):
@@ -32,12 +39,12 @@ class Runner:
         with self.lock:
             if self.busy() or index.is_running():
                 raise HTTPException(409, "Indexing is already running")
-            self.failed = None
+            self.failed, self.cancelled = None, False
             self.thread = threading.Thread(target=self._run, args=(commands,), daemon=True)
             self.thread.start()
 
     def _run(self, commands):
-        env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "FOOTAGE_HOME": str(config.HOME)}
+        env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "FOOTAGE_HOME": str(config.HOME), "FOOTAGE_RUNNER": "1"}
         for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
             env.pop(k, None)  # each command decides for itself; only `setup` goes online
         for k in [k for k in env if k in ("PYTHONPATH", "PYTHONHOME")]:
@@ -46,25 +53,65 @@ class Runner:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with open(self.log, "w", encoding="utf8") as out:
             for c in commands:
-                self.proc = subprocess.Popen([exe, "-X", "utf8", "-u", "-m", "footage", *c], stdin=subprocess.DEVNULL, stdout=out,
-                                             stderr=subprocess.STDOUT, env=env, creationflags=flags, cwd=Path(__file__).parent.parent)
-                if self.proc.wait() and "--gpu" not in c:  # without the graphics card, it's only slower
+                if self.cancelled:
+                    return
+                self.proc = subprocess.Popen([exe, "-X", "utf8", "-u", "-m", "footage", *c], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT, env=env, text=True, encoding="utf8", errors="replace", creationflags=flags, cwd=Path(__file__).parent.parent,
+                                             start_new_session=os.name != "nt")
+                if self.cancelled:  # Pause was selected just before this step began
+                    self.kill()
+                self._copy(self.proc.stdout, out)
+                code = self.proc.wait()
+                if code and not self.cancelled and "--gpu" not in c:  # without the graphics card, it's only slower
                     self.failed = "Downloading failed" if c[0] == "setup" else "Indexing stopped because of a problem"
                     return
 
+    def _copy(self, src, out):
+        """Write each line with the time. Download bars redraw constantly, so keep one update every few seconds."""
+        bar = 0.0
+        for line in src:  # text mode also splits at the carriage returns that bars use
+            line = line.rstrip()
+            if not line or any(s in line for s in NOISE):
+                continue
+            if "%|" in line:
+                if time.time() - bar < 5 and "100%" not in line:
+                    continue
+                bar = time.time()
+            out.write(f"{time.strftime('%H:%M:%S')}  {line}\n")
+            out.flush()
+
     def kill(self):
         """Stop at once. Finished files are already saved, so nothing is lost."""
-        if self.busy() and self.proc:
-            self.proc.kill()
+        p = self.proc
+        if not p or p.poll() is not None:
+            return
+        try:  # downloads start helpers of their own, so stop those too
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
 
-    def lines(self, n=60):
+    def pause(self, grace=3):
+        """Let the current file finish if it's quick. Otherwise, stop anyway: it's done again next time."""
+        self.cancelled = True
+        thread = self.thread
+
+        def later():
+            if thread:
+                thread.join(grace)
+                if thread.is_alive():
+                    self.kill()
+
+        threading.Thread(target=later, daemon=True).start()
+
+    def lines(self, n=200):
         try:
             text = self.log.read_text("utf8", errors="replace")[-20000:]
         except OSError:
             return []
-        out = [l.rsplit("\r", 1)[-1].rstrip()[:300] for l in text.replace("\r\n", "\n").split("\n")]
-        skip = ("token_id", "Warning", "warnings.warn", "[ WARN", "Loading weights")
-        return [l for l in out if l.strip() and not any(s in l for s in skip)][-n:]
+        return [l[:300] for l in text.splitlines() if l.strip()][-n:]
 
 
 def local_only(request: Request):
@@ -97,8 +144,9 @@ def router(con, write, picker=None, find=None):
         used = db.get_state(con, "siglip")
         return {
             "folders": roots, "counts": n, "running": running, "failed": runner.failed,
-            "pausing": running and bool(db.get_state(con, "stop")),
-            "progress": db.get_state(con, "progress") if running else None, "log": runner.lines(),
+            "paused": bool(db.get_state(con, "paused")), "pausing": running and bool(db.get_state(con, "stop")),
+            "progress": db.get_state(con, "progress") if running else None,
+            "current": (cur := db.get_state(con, "current") if running else None) and {"name": cur["name"], "seconds": time.time() - cur["at"]}, "log": runner.lines(),
             "errors": [dict(r) for r in con.execute("SELECT path, error FROM media WHERE error IS NOT NULL AND missing=0 LIMIT 200")],
             "settings": {
                 "search": next((k for k, v in SEARCH.items() if v == cfg["siglip"]), "custom"),
@@ -107,6 +155,9 @@ def router(con, write, picker=None, find=None):
                 "story_model": cfg["story_model"]},
             "hide_unreal": bool(db.get_state(con, "hide_unreal")),
             "unreal": con.execute(f"SELECT COUNT(*) FROM media m WHERE missing=0 AND {db.UNREAL}").fetchone()[0],
+            "sort_boring": bool(db.get_state(con, "sort_boring", True)),
+            "boring_in_search": bool(db.get_state(con, "boring_in_search", False)),
+            "auto_check": bool(db.get_state(con, "auto_check", True)),
             "rebuild": bool(used and used != cfg["siglip"]), "download": missing(cfg), "index_folder": str(config.HOME)}
 
     @api.get("/computer")
@@ -227,6 +278,76 @@ def router(con, write, picker=None, find=None):
             con.commit()
         return state()
 
+    @api.post("/switch")
+    def switch(body: dict = Body(...)):
+        """Options that take effect at once."""
+        with write:
+            for k in ("sort_boring", "boring_in_search", "auto_check"):
+                if k in body:
+                    db.set_state(con, k, bool(body[k]))
+            con.commit()
+        return state()
+
+    def check_for_new():
+        """Look for new photos now and then. Never overrides Pause, and never downloads models."""
+        time.sleep(20)
+        while True:
+            try:
+                if (db.get_state(con, "auto_check", True) and db.get_state(con, "roots", []) and not db.get_state(con, "paused")
+                        and not runner.busy() and not index.is_running() and not missing(config.load())):
+                    db.set_state(con, "stop", False)
+                    con.commit()
+                    runner.start([["index"]])
+            except (HTTPException, SystemExit, sqlite3.Error) as e:
+                print(f"Couldn't check for new photos: {e}")
+            time.sleep(1800)
+
+    api.check_for_new = check_for_new
+
+    @api.post("/show/{mid}")
+    def show(mid: int):
+        """Open the system's file window with this file selected."""
+        r = con.execute("SELECT path FROM media WHERE id=?", (mid,)).fetchone()
+        if not r or not os.path.exists(r["path"]):
+            raise HTTPException(404, "The file isn't reachable. Is the drive connected?")
+        if os.name == "nt":
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(r["path"])}"')  # Windows file names can't contain quotes
+        else:
+            subprocess.Popen(["open", "-R", r["path"]] if sys.platform == "darwin" else ["xdg-open", os.path.dirname(r["path"])])
+        return {}
+
+    exporting = {"running": False, "done": 0, "total": 0, "failed": [], "folder": ""}
+
+    @api.get("/export")
+    def export_state():
+        return exporting
+
+    @api.post("/export")
+    def export(body: dict = Body(...)):
+        """Copy originals into a new folder inside the chosen one."""
+        if exporting["running"]:
+            raise HTTPException(409, "Another export is still running")
+        base = str(body.get("path") or "")
+        if not os.path.isabs(base) or not os.path.isdir(base):
+            raise HTTPException(400, "Choose a folder to copy to")
+        name = "".join(c for c in str(body.get("name") or "Export") if c not in '<>:"/\\|?*' and ord(c) > 31).strip(" .")[:80] or "Export"
+        folder = os.path.join(os.path.realpath(base), name)
+        if any(index.inside(folder).startswith(index.inside(r)) for r in db.get_state(con, "roots", [])):
+            raise HTTPException(400, "Choose a folder outside your photo folders. Otherwise, the copies show up as duplicates")
+        ids = [int(i) for i in body.get("ids", [])]
+        files = [r["path"] for i in ids if (r := con.execute("SELECT path FROM media WHERE id=? AND missing=0", (i,)).fetchone())]
+        exporting.update(running=True, done=0, total=len(files), failed=[], folder=folder)
+
+        def work():
+            try:
+                _, exporting["failed"] = cleanup.export(files, folder, lambda n: exporting.update(done=n))
+            except OSError as e:
+                exporting["failed"] = [str(e)]
+            exporting["running"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return exporting
+
     @api.post("/start")
     def start(body: dict = Body(default={})):
         if not db.get_state(con, "roots", []):
@@ -234,6 +355,7 @@ def router(con, write, picker=None, find=None):
         cfg = config.load()
         with write:
             db.set_state(con, "stop", False)
+            db.set_state(con, "paused", False)
             db.set_state(con, "progress", None)
             con.commit()
         runner.start(([["setup", "--gpu"]] if gpu.wanted() else []) + ([["setup"]] if missing(cfg) else []) + [["index"] + (["--retry"] if body.get("retry") else [])])
@@ -243,7 +365,9 @@ def router(con, write, picker=None, find=None):
     def pause():
         with write:
             db.set_state(con, "stop", True)
+            db.set_state(con, "paused", True)
             con.commit()
+        runner.pause()
         return state()
 
     @api.post("/get-story-model")

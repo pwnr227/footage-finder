@@ -94,7 +94,7 @@ class Search:
         return re.sub(r"\s+", " ", rest).strip(" ,.?!"), found
 
     def query(self, q="", kind=None, person=None, place=None, start=None, end=None, hidden=False, favorite=False,
-              newest=False, literal=False, offset=0, limit=100):
+              newest=False, literal=False, offset=0, limit=100, trip=None, why=None, event=None, album=None):
         self.refresh()
         text, found = (q.strip(), []) if literal else self.understand(q)
         where, args = ["m.missing=0", "m.scrub=1"], []
@@ -105,6 +105,23 @@ class Search:
 
         if not hidden:
             add("m.hidden=0" if kind in ("screenshot", "unreal") else db.visible(self.con))
+        # Boring pictures stay in their tab. The user can let searches include them.
+        searching = bool(text or found or person)
+        if not hidden and not favorite and album is None and kind not in ("boring", "screenshot", "unreal") \
+                and db.get_state(self.con, "sort_boring", True) and not (searching and db.get_state(self.con, "boring_in_search", False)):
+            add(f"NOT {db.BORING}")
+        if kind == "boring":
+            add(db.BORING)
+        if why:
+            add("COALESCE(m.boring, 'your choice')=?", why)
+        if kind in ("landscape", "animals", "food"):
+            add("m.topic=?", kind)
+        if event is not None:
+            add("m.event=?", event)
+        if album is not None:
+            add("m.id IN (SELECT media_id FROM album_items WHERE album_id=?)", album)
+        if trip is not None:
+            add("m.trip=?", trip)
         if kind == "unreal":
             add(db.UNREAL)
         if favorite:
