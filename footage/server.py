@@ -103,7 +103,7 @@ def create_app(password=None, picker=None):
     @app.get("/api/media/{mid}/around")
     def around(mid: int):
         m = item(mid)
-        rows = cards("m.folder=? AND m.hidden=0", (m["folder"],), f"abs(m.taken - {float(m['taken'] or 0)})", 40)
+        rows = cards("m.folder=? AND (m.id=? OR (" + db.visible(con) + "))", (m["folder"], mid), f"abs(m.taken - {float(m['taken'] or 0)})", 40)
         return {"folder": sorted(rows, key=lambda r: (r["taken"] or 0, r["id"])), "similar": find.similar(mid)}
 
     @app.post("/api/media/{mid}")
@@ -113,6 +113,8 @@ def create_app(password=None, picker=None):
             for k in ("favorite", "hidden"):
                 if k in body:
                     con.execute(f"UPDATE media SET {k}=? WHERE id=?", (int(bool(body[k])), mid))
+            if "real" in body:
+                con.execute("UPDATE media SET real_ok=? WHERE id=?", (int(bool(body["real"])), mid))
             if "keywords" in body:
                 con.execute("DELETE FROM tags WHERE media_id=? AND type='keyword'", (mid,))
                 con.executemany("INSERT OR IGNORE INTO tags VALUES(?,'keyword',?,1)",
@@ -130,14 +132,14 @@ def create_app(password=None, picker=None):
                 con.execute("""UPDATE media SET lat=?, lon=?, loc_src='manual', loc_from=NULL, loc_gap=NULL, place=NULL
                                WHERE id=?""", (lat, lon, mid))
             db.refresh_words(con, mid)
-            if loc:
+            if loc or "real" in body:
                 places.update(con)
             con.commit()
         return detail(mid)
 
     @app.get("/api/map")
     def map_points(kind: str | None = None, guesses: bool = True, start: float | None = None, end: float | None = None):
-        sql, args = "SELECT id, lat, lon, loc_src='guess' FROM media WHERE lat IS NOT NULL AND missing=0 AND hidden=0 AND scrub=1", []
+        sql, args = "SELECT id, lat, lon, loc_src='guess' FROM media m WHERE lat IS NOT NULL AND missing=0 AND scrub=1 AND " + db.visible(con), []
         if kind in ("photo", "video"):
             sql, args = sql + " AND kind=?", [kind]
         if not guesses:
@@ -317,11 +319,12 @@ def create_app(password=None, picker=None):
         p = db.get_state(con, "progress")
         r["progress"] = p if p and time.time() - p["at"] < 600 else None
         r["offline"] = offline
+        r["hide_unreal"] = bool(db.get_state(con, "hide_unreal"))
         r["roots"] = db.get_state(con, "roots", [])
         return r
 
     from .setup import router
-    setup = router(con, write, picker)
+    setup = router(con, write, picker, find)
     app.state.runner = setup.runner
     app.include_router(setup)
 

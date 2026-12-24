@@ -60,7 +60,7 @@ async function library(p, me) {
   main.innerHTML = `<div class="tools"><label><input type="checkbox" id="newest" ${ui.newest ? 'checked' : ''}> Newest first</label>
     <label><input type="checkbox" id="hid" ${ui.hidden ? 'checked' : ''}> Include hidden</label>
     <label><input type="checkbox" id="fav" ${ui.favorite ? 'checked' : ''}> Favorites</label><span id="count"></span>
-    <div class="seg end">${[['', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['screenshot', 'Screenshots']].map(([k, n]) => `<button data-k="${k}" class="${ui.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <div class="seg end">${[['', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['screenshot', 'Screenshots'], ...(autohide || ui.kind === 'unreal' ? [['unreal', 'Auto-hidden']] : [])].map(([k, n]) => `<button data-k="${k}" class="${ui.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
     <input type="range" id="size" min="90" max="340" value="${ui.height}" aria-label="Thumbnail size"></div>
     <div id="chips"></div><div id="boards"></div><div id="grid"></div><div id="more" style="height:1px"></div>`;
   $('#newest').parentElement.hidden = !text;
@@ -112,7 +112,7 @@ async function boards(me) {
 }
 
 /* ---------- one item ---------- */
-let offline = true, world;
+let offline = true, autohide = false, world;
 const tiles = () => offline ? outline() : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
 function outline() {   // built-in map: country outlines, nothing downloaded
   const g = L.geoJSON(null, { interactive: false, attribution: 'Natural Earth', style: { color: '#8a877d', weight: 1, fillColor: '#b9b5a8', fillOpacity: .35 } });
@@ -172,10 +172,11 @@ function side(m, player) {
   el.innerHTML = `<div class="head"><h1>${when(m.taken)}</h1><button id="heart" aria-label="Favorite" aria-pressed="${!!m.favorite}" style="font-size:20px;margin-left:auto;color:${m.favorite ? '#d6336c' : ''}">${m.favorite ? '♥' : '♡'}</button></div>
     ${m.taken_src === 'mtime' ? '<div class="path">Date comes from the file, so it might be wrong.</div>' : ''}
     <div class="path">${esc(m.path)}</div><div class="path">${[m.camera, m.width && `${m.width} × ${m.height}`, m.duration && clock(m.duration)].filter(Boolean).map(esc).join(' · ')}</div>
+    ${m.unreal ? `<p class="hint">${m.real_ok ? 'You marked this as a real photo.' : `Looks like a ${esc(m.unreal)}${autohide ? ', so it’s hidden automatically' : ''}.`} <button class="link" id="real">${m.real_ok ? 'Undo' : 'This is a real photo'}</button></p>` : ''}
     ${m.caption ? `<p>${esc(m.caption)}</p>` : ''}
     <h2>${m.loc_src === 'guess' ? 'Maybe here' : 'Place'}</h2>
     ${m.lat != null ? `<div>${esc(m.place || `${m.lat.toFixed(3)}, ${m.lon.toFixed(3)}`)}</div>
-      ${m.loc_src === 'guess' ? `<div class="path">No GPS in this file. ${m.loc_from ? `<a class="link" href="#/item/${m.loc_from.id}">${esc(m.loc_from.name)}</a> was taken ${m.loc_gap < 1 ? 'less than an hour' : m.loc_gap < 1.5 ? 'about an hour' : `about ${Math.round(m.loc_gap)} hours`} apart, the same day.` : ''}</div>` : ''}
+      ${m.loc_src === 'guess' ? `<div class="path">No GPS in this file. ${m.loc_from ? `<a class="link" href="#/item/${m.loc_from.id}">${esc(m.loc_from.name)}</a> was taken ${m.loc_gap < 1 ? 'less than an hour' : m.loc_gap < 1.5 ? 'about an hour' : m.loc_gap < 36 ? `about ${Math.round(m.loc_gap)} hours` : `about ${Math.round(m.loc_gap / 24)} days`} apart.${m.loc_gap >= 36 ? ' Photos before and after were in the same area.' : ''}` : ''}</div>` : ''}
       <div class="minimap"></div>` : '<div class="path">Unknown</div>'}
     <div class="acts">${m.loc_src === 'guess' ? '<button id="yes">Correct</button><button id="no">Not here</button>' : ''}${m.loc_src === 'gps' ? '' : `<button id="move">${m.lat != null ? 'Move' : 'Set place'}</button>`}</div>
     <div class="acts"><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
@@ -186,6 +187,7 @@ function side(m, player) {
     ${m.speech.length ? '<h2>Said</h2><div class="said">' + m.speech.map(s => `<p data-t="${s.t}"><time>${clock(s.t)}</time>${esc(s.text)}</p>`).join('') + '</div>' : ''}`;
   el.querySelectorAll('[data-person]').forEach(i => naming(i, +i.dataset.person, async () => side(await api('/api/media/' + id), player)));
   el.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => { await api(`/api/people/${b.dataset.hide}/hidden`, { hidden: true }); toast('Moved to Hidden people'); side(await api('/api/media/' + id), player) });
+  if ($('#real')) $('#real').onclick = () => save({ real: !m.real_ok });
   $('#heart').onclick = () => save({ favorite: !m.favorite });
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };
   $('#dl').onclick = () => { location.href = `/file/${id}?download=true` };
@@ -281,6 +283,8 @@ async function setup(p, me) {
       <div class="opt"><label for="s-describe">Written descriptions</label><select id="s-describe"><option value="off">Off</option><option value="videos">Videos only</option><option value="all">Photos and videos: slowest, most detail</option></select></div>
       <div class="opt" id="modelrow"><label for="s-model">Description model</label><select id="s-model"></select></div>
       <div id="ollama" class="hint"></div><div id="effect" class="hint"></div><button id="save" class="primary">Save</button></section>
+    <section><h1>Clean up</h1><label class="check"><input type="checkbox" id="unreal"> Hide screenshots, memes, drawings, and graphics automatically</label>
+      <p class="hint" id="unrealnote"></p></section>
     <section id="errs"></section>
     <details><summary>Details</summary><p class="hint" id="comp"></p><pre id="log"></pre></details></div>
     <dialog id="pick"><h1>Add a folder</h1><form id="pathf"><input id="path" aria-label="Folder path" placeholder="Paste a path, or choose below" autocomplete="off" spellcheck="false"></form><div id="list"></div>
@@ -296,8 +300,17 @@ async function setup(p, me) {
   };
   for (const k in F) F[k].onchange = changed;
   const act = async (path, body = {}) => { try { s = await api('/api/setup' + path, body); if (me === run) draw(); return true } catch { return false } };
+  $('#unreal').onchange = async e => {
+    e.target.disabled = true; $('#unrealnote').textContent = 'Checking your pictures…';
+    await act('/hide-unreal', { on: e.target.checked }); autohide = s.hide_unreal; e.target.disabled = false; draw();
+  };
   let sig = '';
   const draw = () => {
+    if (!$('#unreal').disabled) {
+      $('#unreal').checked = s.hide_unreal;
+      const note = s.hide_unreal ? `${s.unreal.toLocaleString()} hidden. <button class="link" id="seeun">Check them</button> and rescue any real photos. Files stay where they are.` : 'Pictures with camera or GPS details are kept, unless they’re screenshots. You can check what was hidden.';
+      if ($('#unrealnote').dataset.h !== note || !$('#unrealnote').innerHTML || $('#unrealnote').textContent.startsWith('Checking')) { $('#unrealnote').innerHTML = note; $('#unrealnote').dataset.h = note; if ($('#seeun')) $('#seeun').onclick = () => { ui.kind = 'unreal'; go('') } }
+    }
     const fs = JSON.stringify([s.folders, s.running]);
     if (fs !== sig) {
       sig = fs;
@@ -368,4 +381,4 @@ $('#form').onsubmit = e => { e.preventDefault(); go('', { q: q.value.trim() }) }
 q.oninput = () => { if (!q.value && location.hash.includes('q=')) go('') };
 $('#back').onclick = () => history.back();
 addEventListener('hashchange', route);
-api('/api/status').then(s => offline = s.offline).finally(route);
+api('/api/status').then(s => { offline = s.offline; autohide = s.hide_unreal }).finally(route);

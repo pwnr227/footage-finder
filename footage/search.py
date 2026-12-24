@@ -6,7 +6,7 @@ import numpy as np
 
 from . import config, db, models
 
-CARD = """m.id, m.name, m.kind, m.taken, m.duration, m.width, m.height, m.favorite, m.hidden, m.place, m.loc_src"""
+CARD = """m.id, m.name, m.kind, m.taken, m.duration, m.width, m.height, m.favorite, m.hidden, m.place, m.loc_src, m.unreal"""
 STOP = set("a an the of in on at with and or to my is are was i me for from by".split())
 
 
@@ -20,12 +20,15 @@ class Search:
         self.t = np.zeros(0)
 
     def _embed(self, text):
+        return self.embed_all([text])[0]
+
+    def embed_all(self, texts):
         with self.lock:
             name = db.get_state(self.con, "siglip") or config.load()["siglip"]
             if self.model is None or name != self.name:  # the index can be rebuilt with another model
                 self.name = name
                 self.model = models.Siglip(name, text_only=True)
-            return self.model.texts([text])[0]
+            return self.model.texts(texts)
 
     def refresh(self):
         """Load vectors that were added since the last search."""
@@ -101,7 +104,9 @@ class Search:
             args.extend(a)
 
         if not hidden:
-            add("m.hidden=0")
+            add("m.hidden=0" if kind in ("screenshot", "unreal") else db.visible(self.con))
+        if kind == "unreal":
+            add(db.UNREAL)
         if favorite:
             add("m.favorite=1")
         if kind == "screenshot":
@@ -178,6 +183,6 @@ class Search:
         near = self._nearest(q / np.linalg.norm(q))
         ids = [i for i in near if i != media_id][:limit * 2]
         rows = {r["id"]: dict(r) for r in self.con.execute(
-            f"SELECT {CARD} FROM media m WHERE m.missing=0 AND m.hidden=0 AND m.id IN ({','.join('?' * len(ids))})", ids)}
+            f"SELECT {CARD} FROM media m WHERE m.missing=0 AND {db.visible(self.con)} AND m.id IN ({','.join('?' * len(ids))})", ids)}
         out = [dict(rows[i], score=near[i][0], t=near[i][1], frame=near[i][2]) for i in ids if i in rows and near[i][0] > 0.6]
         return self._covers(out[:limit])

@@ -48,12 +48,14 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
-    if "hidden" not in [r[1] for r in con.execute("PRAGMA table_info(people)")]:  # an index from before 0.4
-        try:
-            con.execute("ALTER TABLE people ADD COLUMN hidden INT DEFAULT 0")
-        except sqlite3.OperationalError as e:
-            if "duplicate" not in str(e):  # another thread got there first
-                raise
+    for table, column in (("people", "hidden INT DEFAULT 0"), ("media", "unreal TEXT"), ("media", "judged INT DEFAULT 0"),
+                          ("media", "real_ok INT DEFAULT 0")):  # added after the first release
+        if column.split()[0] not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:
+            try:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            except sqlite3.OperationalError as e:
+                if "duplicate" not in str(e):  # another thread got there first
+                    raise
     return con
 
 
@@ -90,6 +92,14 @@ def set_state(con, key, value):
 
 def bump(con, key):
     set_state(con, key, get_state(con, key, 0) + 1)
+
+
+UNREAL = "(m.unreal IS NOT NULL AND m.real_ok=0)"
+
+
+def visible(con):
+    """SQL for items to show by default. The media table must be called m."""
+    return "m.hidden=0" + (f" AND NOT {UNREAL}" if get_state(con, "hide_unreal") else "")
 
 
 def refresh_words(con, media_id):

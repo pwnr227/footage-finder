@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
-from . import config, db, media, models, places
+from . import config, db, media, models, places, unreal
 
 STEPS = ("scrub", "tag", "meaning", "story", "faces")
 
@@ -314,7 +314,7 @@ def _main_pass(con, cfg, todo, want):
                     emb = sig.images(ims)
                     con.executemany("UPDATE frames SET emb=? WHERE id=?",
                                     [(e.astype(np.float16).tobytes(), f[0]) for e, f in zip(emb, frames)])
-                    con.execute("UPDATE media SET meaning=1 WHERE id=?", (mid,))
+                    con.execute("UPDATE media SET meaning=1, judged=0 WHERE id=?", (mid,))
                     db.set_state(con, "siglip", cfg["siglip"])
                     db.bump(con, "vec_version")
                     con.commit()
@@ -356,6 +356,8 @@ def _main_pass(con, cfg, todo, want):
                 print(f"Skipped {m['path']}: {e}", flush=True)
             _progress(con, "Indexing", i, len(todo), t0)
             con.commit()
+    if sig:
+        unreal.update(con, lambda: unreal.Judge(sig.texts))
     if people:
         people.tidy()
         con.execute("DELETE FROM people WHERE name IS NULL AND id NOT IN (SELECT person_id FROM facelist WHERE person_id IS NOT NULL)")

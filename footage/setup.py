@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import config, db, gpu, index, models
+from . import config, db, gpu, index, models, unreal
 
 SEARCH = {"standard": config.DEFAULTS["siglip"], "best": "google/siglip2-so400m-patch14-384"}
 SPEECH = {"off": "", "standard": "base", "better": "small"}
@@ -73,7 +73,7 @@ def local_only(request: Request):
         raise HTTPException(403, "Open Setup on the computer that runs the app")
 
 
-def router(con, write, picker=None):
+def router(con, write, picker=None, find=None):
     api = APIRouter(prefix="/api/setup", dependencies=[Depends(local_only)])
     runner = api.runner = Runner()
 
@@ -105,6 +105,8 @@ def router(con, write, picker=None):
                 "speech": next((k for k, v in SPEECH.items() if v == cfg["whisper"]), "custom"),
                 "describe": "off" if not cfg["story"] else "all" if cfg["story_photos"] else "videos",
                 "story_model": cfg["story_model"]},
+            "hide_unreal": bool(db.get_state(con, "hide_unreal")),
+            "unreal": con.execute(f"SELECT COUNT(*) FROM media m WHERE missing=0 AND {db.UNREAL}").fetchone()[0],
             "rebuild": bool(used and used != cfg["siglip"]), "download": missing(cfg), "index_folder": str(config.HOME)}
 
     @api.get("/computer")
@@ -210,6 +212,18 @@ def router(con, write, picker=None):
             config.save(new)
         except SystemExit as e:
             raise HTTPException(400, str(e))
+        return state()
+
+    @api.post("/hide-unreal")
+    def hide_unreal(body: dict = Body(...)):
+        """Takes effect at once, and uses what the index already knows."""
+        on = bool(body.get("on"))
+        if on and not index.is_running():  # otherwise, the indexer does this when it finishes
+            with write:
+                unreal.update(con, lambda: unreal.Judge(find.embed_all))
+        with write:
+            db.set_state(con, "hide_unreal", on)
+            con.commit()
         return state()
 
     @api.post("/start")

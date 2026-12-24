@@ -65,7 +65,8 @@ To install from a terminal instead, follow these steps.
 | story | Describes what happens across a collage of frames | Qwen3-VL through Ollama |
 | faces | Groups faces, and rereads the original file when a face is too soft | YuNet, SFace |
 
-Files without GPS get a "maybe" location from the closest item taken the same day. You can confirm, reject, or move it.
+Files without GPS get a "maybe" location from the closest item taken the same day or within 12 hours. Up to 3 days away,
+the items before and after must be in the same area. You can confirm, reject, or move it.
 
 ### Turn on the story step
 

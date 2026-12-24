@@ -277,3 +277,42 @@ def test_older_index_is_upgraded(tmp_path, monkeypatch):
     old.commit()
     old.close()
     assert tuple(db.connect().execute("SELECT name, hidden FROM people").fetchone()) == ("Ana", 0)
+
+
+def test_location_guess_across_days(con):
+    from footage import places
+    day, h = 86400 * 19000, 3600
+    a = add(con, "a.jpg", day + 23 * h, lat=37.0, lon=-8.6, loc_src="gps")
+    late = add(con, "late.jpg", day + 26 * h)  # after midnight
+    middle = add(con, "middle.jpg", day + 48 * h)
+    add(con, "b.jpg", day + 75 * h, lat=37.1, lon=-8.7, loc_src="gps")
+    moving = add(con, "moving.jpg", day + 100 * h)
+    add(con, "far.jpg", day + 130 * h, lat=45.0, lon=-73.0, loc_src="gps")
+    after = add(con, "after.jpg", day + 200 * h)
+    meme = add(con, "meme.jpg", day + 24 * h, unreal="meme")
+    places.update(con, Gaz())
+    got = {r["id"]: r["loc_from"] for r in con.execute("SELECT id, loc_from FROM media")}
+    assert got[late] == a and got[middle] == a
+    assert got[moving] is None and got[after] is None and got[meme] is None
+
+
+def test_hiding_unreal_pictures(con, monkeypatch):
+    from footage import unreal
+    from footage.server import create_app
+    real, fake = [1, 0], [0, 1]
+    monkeypatch.setattr(unreal, "Judge", lambda texts: type("J", (), {"label": lambda s, v: "meme" if v[1] > v[0] else None})())
+    photo = add(con, "photo.jpg", vec=real, meaning=1)
+    meme = add(con, "meme.jpg", vec=fake, meaning=1)
+    camera = add(con, "camera.jpg", vec=fake, meaning=1, camera="Apple iPhone 14")
+    gps = add(con, "gps.jpg", vec=fake, meaning=1, lat=1.0, lon=1.0, loc_src="gps", place="x")
+    shot = add(con, "shot.png", vec=real, meaning=1, screenshot=1)
+    c = local(create_app())
+    ids = lambda **kw: {i["id"] for i in c.get("/api/search", params=kw).json()["items"]}
+    assert len(ids()) == 5
+    s = c.post("/api/setup/hide-unreal", json={"on": True}).json()
+    assert s["unreal"] == 2 and ids() == {photo, camera, gps}
+    assert ids(kind="unreal") == {meme, shot} and ids(kind="screenshot") == {shot} and len(ids(hidden=True)) == 5
+    c.post(f"/api/media/{meme}", json={"real": True})
+    assert ids() == {photo, camera, gps, meme}
+    c.post("/api/setup/hide-unreal", json={"on": False})
+    assert len(ids()) == 5
