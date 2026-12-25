@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT, created REA
 CREATE TABLE IF NOT EXISTS album_items(
   album_id INT REFERENCES albums(id) ON DELETE CASCADE, media_id INT REFERENCES media(id) ON DELETE CASCADE, UNIQUE(album_id, media_id));
 CREATE TABLE IF NOT EXISTS trip_rules(start REAL, end REAL, name TEXT, dismissed INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS clock_fixes(id INTEGER PRIMARY KEY AUTOINCREMENT, camera TEXT, lo REAL, hi REAL, shift REAL);
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value);
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body, tokenize='porter unicode61 remove_diacritics 2');
 """
@@ -59,7 +60,8 @@ def connect() -> sqlite3.Connection:
                           ("media", "real_ok INT DEFAULT 0"), ("media", "topic TEXT"), ("media", "boring TEXT"),
                           ("media", "boring_user INT"), ("media", "trip INT"), ("media", "event INT"), ("media", "phash INT"),
                           ("media", "sharp REAL"), ("media", "bright REAL"), ("media", "contrast REAL"), ("media", "digest BLOB"),
-                          ("media", "bad_ok INT DEFAULT 0"), ("media", "group_ok INT DEFAULT 0"), ("media", "file_date REAL"), ("media", "date_version INT DEFAULT 0")):  # added after the first release
+                          ("media", "bad_ok INT DEFAULT 0"), ("media", "group_ok INT DEFAULT 0"), ("media", "file_date REAL"), ("media", "date_version INT DEFAULT 0"), ("media", "clock REAL"),
+                          ("media", "match REAL"), ("media", "loc_conf REAL")):  # added after the first release
         if column.split()[0] not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:
             try:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")

@@ -701,3 +701,118 @@ def test_old_indexes_get_new_dates(con, tmp_path, monkeypatch):
     dates.reread(con, None)
     assert src() == "embedded"
     assert dates.reread(con, None) == 0
+
+
+def test_wrong_camera_clock(con):
+    from footage import dates
+    from footage.server import create_app
+    kw = dict(camera="Canon EOS", width=6000, height=4000, file_date=T0)
+    a = add(con, "a.jpg", T0, vec=[1, 0], **kw)
+    b = add(con, "b.jpg", T0 + 5 * DAY, vec=[1, 0], **kw)
+    phone = add(con, "p.jpg", T0, vec=[1, 0], camera="Phone")
+    mine = add(con, "m.jpg", T0 + 7, vec=[1, 0], **{**kw, "taken_src": "manual"}, clock=T0)
+    dead = add(con, "d.jpg", T0, vec=[1, 0], **{**kw, "taken_src": "mtime"}, clock=day("1980-01-01 00:01"))
+    dates.update(con)
+    c = local(create_app())
+    taken = lambda i: con.execute("SELECT taken FROM media WHERE id=?", (i,)).fetchone()[0]
+    iso = lambda t: __import__("datetime").datetime.fromtimestamp(t, __import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    assert taken(dead) == T0
+    shift = 400 * DAY + 3600
+    assert c.post("/api/clocks", json={"id": a, "correct": iso(T0 + shift)}).status_code == 200
+    for _ in range(2):  # applying again changes nothing
+        assert (taken(a), taken(b), taken(phone), taken(mine)) == (T0 + shift, T0 + 5 * DAY + shift, T0, T0 + 7)
+        dates.update(con)
+    # A second correction for part of the dates, measured from what the camera wrote
+    r = {"start": "1979-12-31", "end": "1980-01-02"}
+    assert c.post("/api/clocks", json={"id": a, "correct": iso(T0), **r}).status_code == 400
+    c.post("/api/clocks", json={"id": dead, "correct": "2020-05-05T10:00:00", **r})
+    assert taken(dead) == day("2020-05-05 10:00") and taken(b) == T0 + 5 * DAY + shift
+    cam = next(x for x in c.get("/api/clocks").json() if x["key"] == "Canon EOS")
+    assert cam["count"] == 5 - 1 and len(cam["fixes"]) == 2
+    for f in cam["fixes"]:
+        c.delete(f"/api/clocks/{f['id']}")
+    assert (taken(a), taken(b), taken(dead)) == (T0, T0 + 5 * DAY, T0)
+
+
+def test_cameras_without_a_name_are_grouped_by_size(con):
+    from footage import clocks, dates
+    for i in range(6):
+        add(con, f"{i}.jpg", T0 + i, vec=[1, 0], width=(4000, 3000)[i % 2], height=(3000, 4000)[i % 2])
+    add(con, "other.jpg", T0, vec=[1, 0], width=100, height=100)
+    dates.update(con)
+    got = clocks.cameras(con)
+    assert [(c["name"], c["count"]) for c in got] == [("Unnamed camera, 4000 × 3000 photos", 6)]
+
+
+def _two_cameras(con, right):
+    """60 days of phone photos that each look different, and a camera that was along on 20 of them.
+    right(day) says whether the camera's clock was right then. If not, it's 100 days off."""
+    from footage import dates, match, places
+    rng = np.random.default_rng(3)
+    look = rng.normal(size=(300, 32))
+    shot = lambda d: (lambda v: v / np.linalg.norm(v))(look[d] + rng.normal(size=32) * .8)
+    cam = {}
+    for d in range(60):
+        for i in range(6):
+            add(con, f"p{d}-{i}.jpg", T0 + d * DAY + i * 600, vec=shot(d), camera="Apple iPhone", lat=float(d % 50), lon=5.0, loc_src="gps")
+    for d in range(0, 60, 3):
+        real = d if right(d) else d + 100
+        cam[d] = [add(con, f"c{d}-{i}.jpg", T0 + d * DAY + i * 500, vec=shot(real), camera="Canon EOS") for i in range(4)]
+    dates.update(con)
+    match.update(con)
+    places.update(con, Gaz())
+    get = {r["id"]: r for r in con.execute("SELECT * FROM media")}
+    return {d: [get[i] for i in ids] for d, ids in cam.items()}
+
+
+def test_camera_with_the_right_clock_gets_places(con):
+    from footage import clocks
+    got = [r for rs in _two_cameras(con, lambda d: True).values() for r in rs]
+    assert all(r["loc_src"] == "guess" and .5 <= r["loc_conf"] <= 1 for r in got)
+    assert not any(c["suspect"] for c in clocks.cameras(con))
+
+
+def test_camera_with_the_wrong_clock_is_left_out(con):
+    from footage import clocks, dates, match, places
+    got = [r for rs in _two_cameras(con, lambda d: False).values() for r in rs]
+    assert np.mean([r["loc_src"] is None for r in got]) >= .9
+    assert [c["name"] for c in clocks.cameras(con) if c["suspect"]] == ["Canon EOS"]
+    # Once the user corrects the clock, its photos count again.
+    con.execute("INSERT INTO clock_fixes(camera, shift) VALUES('Canon EOS', 60)")
+    dates.update(con)
+    match.update(con)
+    places.update(con, Gaz())
+    assert con.execute("SELECT COUNT(*) FROM media WHERE camera='Canon EOS' AND loc_src='guess'").fetchone()[0] == len(got)
+
+
+def test_clock_that_was_fixed_halfway(con):
+    got = _two_cameras(con, lambda d: d >= 30)
+    part = lambda f: np.mean([r["loc_src"] == "guess" for d, rs in got.items() if f(d) for r in rs])
+    assert part(lambda d: d < 21) <= .2 and part(lambda d: d > 39) >= .8
+
+
+def test_wrong_camera_keeps_its_own_event(con):
+    from footage import sorter
+    ph = [add(con, f"p{i}.jpg", T0 + i * 60, vec=[1, 0], topic="birthday", camera="Apple iPhone") for i in range(5)]
+    cam = [add(con, f"c{i}.jpg", T0 + i * 60, vec=[1, 0], topic="birthday", camera="Canon", match=.1) for i in range(5)]
+    sorter.update_events(con)
+    ev = lambda ids: {con.execute("SELECT event FROM media WHERE id=?", (i,)).fetchone()[0] for i in ids}
+    assert len(ev(ph)) == len(ev(cam)) == 1 and ev(ph) != ev(cam) and None not in ev(ph) | ev(cam)
+    con.execute("UPDATE media SET match=.8 WHERE camera='Canon'")
+    sorter.update_events(con)
+    assert ev(ph) == ev(cam)
+
+
+def test_albums_and_vacations_appear_in_search(con):
+    from footage.server import create_app
+    for i in range(4):
+        add(con, f"{i}.jpg", T0 + i * 60, vec=[1, 0], trip=7, place="Lagos, Faro, Portugal", lat=37.0, lon=-8.0, loc_src="gps")
+    con.execute("INSERT INTO trips VALUES(7, ?, ?, 'Summer', 'Portugal')", (T0, T0 + 240))
+    con.commit()
+    c = local(create_app())
+    al = c.post("/api/albums", json={"name": "Anna’s Café"}).json()["id"]
+    c.post(f"/api/albums/{al}", json={"add": [1, 2]})
+    find = lambda q: [(x["type"], x["id"], x["count"]) for x in c.get("/api/named", params={"q": q}).json()]
+    assert find("portugal") == find("trip to Lagos") == find("summer") == find("Portu") == [("trip", 7, 4)]
+    assert find("annas cafe") == find("café") == [("album", al, 2)]
+    assert find("portugal dog") == find("trip") == find("") == find("zebra") == []

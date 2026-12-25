@@ -63,11 +63,12 @@ async function library(p, me, v = {}) {
     <label><input type="checkbox" id="fav" ${ui.favorite ? 'checked' : ''}> Favorites</label><span id="count"></span><button id="select">Select</button>
     <div class="seg end">${[['', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['screenshot', 'Screenshots'], ...(autohide || ui.kind === 'unreal' ? [['unreal', 'Auto-hidden']] : [])].map(([k, n]) => `<button data-k="${k}" class="${ui.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
     <input type="range" id="size" min="90" max="340" value="${ui.height}" aria-label="Thumbnail size"></div>
-    <div id="chips"></div><div id="boards"></div><div id="grid"></div><div id="more" style="height:1px"></div>`;
+    <div id="chips"></div><div id="named"></div><div id="boards"></div><div id="grid"></div><div id="more" style="height:1px"></div>`;
   $('#newest').parentElement.hidden = !text; main.querySelector('.seg').hidden = !!(v.kind || v.album || v.event);
   $('#select').onclick = () => selection(!selecting); pickPage = { album: v.album, boring: v.kind === 'boring' };
   let items = [], total = 0, busy = false, done = false;
   if (text) $('#count').textContent = 'Searching…';
+  if (text && !p.get('literal') && !v.kind && !v.album && !v.event) api('/api/named?q=' + encodeURIComponent(text)).then(r => { if (me === run) namedCards($('#named'), r) }).catch(() => {});
   const draw = () => grid($('#grid'), items, { days: !text || ui.newest });
   const load = async () => {
     if (busy || done) return; busy = true;
@@ -172,15 +173,15 @@ function side(m, player) {
   const sec = (t, xs) => xs?.length ? `<h2>${t}</h2>${chips(xs)}` : '';
   const kw = m.tags.keyword || [];
   el.innerHTML = `<div class="head"><h1>${when(m.taken)}</h1><button id="heart" aria-label="Favorite" aria-pressed="${!!m.favorite}" style="font-size:20px;margin-left:auto;color:${m.favorite ? '#d6336c' : ''}">${m.favorite ? '♥' : '♡'}</button></div>
-    <div class="path">${{ mtime: 'Date comes from the file, so it might be wrong. ', unknown: 'This file doesn’t say when it was taken. ', estimate: 'Estimated from the photos numbered before and after. ', sequence: 'Based on the photos numbered before and after. ', pair: 'Date comes from the matching photo. ', manual: 'You set this date. ', name: 'Date comes from the file name. ' }[m.taken_src] || ''}<button class="link" id="date">Change date</button></div>
+    <div class="path">${{ mtime: 'Date comes from the file, so it might be wrong. ', unknown: 'This file doesn’t say when it was taken. ', estimate: 'Estimated from the photos numbered before and after. ', sequence: 'Based on the photos numbered before and after. ', pair: 'Date comes from the matching photo. ', manual: 'You set this date. ', name: 'Date comes from the file name. ' }[m.taken_src] || ''}${m.taken_src === 'camera' && m.camera_clock && m.camera_clock.clock !== m.taken ? 'Corrected for this camera’s clock. ' : ''}<button class="link" id="date">Change date</button>${m.camera_clock ? ' · <button class="link" id="clk">Camera clock was wrong</button>' : ''}</div>
     <div class="path">${esc(m.path)}</div><div class="path">${[m.camera, m.width && `${m.width} × ${m.height}`, m.duration && clock(m.duration)].filter(Boolean).map(esc).join(' · ')}</div>
     ${m.unreal ? `<p class="hint">${m.real_ok ? 'You marked this as a real photo.' : `Looks like a ${esc(m.unreal)}${autohide ? ', so it’s hidden automatically' : ''}.`} <button class="link" id="real">${m.real_ok ? 'Undo' : 'This is a real photo'}</button></p>` : ''}
     ${m.is_boring ? `<p class="hint">In Boring${m.boring && m.boring_user == null ? `: ${esc(m.boring)}` : ''}.</p>` : ''}
     ${m.caption ? `<p>${esc(m.caption)}</p>` : ''}
-    <h2>${m.loc_src === 'guess' ? 'Maybe here' : 'Place'}</h2>
+    <h2>${m.loc_src === 'guess' ? `Maybe here${m.loc_conf ? ` <small>${Math.round(m.loc_conf * 100)}% sure</small>` : ''}` : 'Place'}</h2>
     ${m.lat != null ? `<div>${esc(m.place || `${m.lat.toFixed(3)}, ${m.lon.toFixed(3)}`)}</div>
       ${m.loc_src === 'guess' ? `<div class="path">No GPS in this file. ${m.loc_from ? `<a class="link" href="#/item/${m.loc_from.id}">${esc(m.loc_from.name)}</a> was taken ${m.loc_gap < 1 ? 'less than an hour' : m.loc_gap < 1.5 ? 'about an hour' : m.loc_gap < 36 ? `about ${Math.round(m.loc_gap)} hours` : `about ${Math.round(m.loc_gap / 24)} days`} apart.${m.loc_gap >= 36 ? ' Photos before and after were in the same area.' : ''}` : ''}</div>` : ''}
-      <div class="minimap"></div>` : '<div class="path">Unknown</div>'}
+      <div class="minimap"></div>` : `<div class="path">Unknown${m.match != null && m.match < .5 ? `. This camera’s date is only ${Math.round(m.match * 100)}% likely to be right, so the app didn’t guess a place.` : ''}</div>`}
     <div class="acts">${m.loc_src === 'guess' ? '<button id="yes">Correct</button><button id="no">Not here</button>' : ''}${m.loc_src === 'gps' ? '' : `<button id="move">${m.lat != null ? 'Move' : 'Set place'}</button>`}</div>
     <div class="acts"><button id="alb">Add to album</button><button id="bor">${m.is_boring ? 'Keep out of Boring' : 'Move to Boring'}</button><button id="show">Show in folder</button><button id="copy">Copy path</button><button id="dl">Download</button><button id="hide">${m.hidden ? 'Unhide' : 'Hide'}</button></div>
     ${m.people.length ? '<h2>People</h2>' + m.people.map(x => `<div class="who"><a href="#/?person_id=${x.id}&name=${encodeURIComponent(x.name || 'Unnamed person')}" title="Show everything with this person"><img alt="" src="/face/${x.face}"></a><input data-person="${x.id}" value="${esc(x.name)}" placeholder="Add a name" aria-label="Name of this person"><button data-hide="${x.id}" title="Move to Hidden people">Not relevant</button></div>`).join('') : ''}
@@ -192,6 +193,7 @@ function side(m, player) {
   el.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => { await api(`/api/people/${b.dataset.hide}/hidden`, { hidden: true }); toast('Moved to Hidden people'); side(await api('/api/media/' + id), player) });
   if ($('#real')) $('#real').onclick = () => save({ real: !m.real_ok });
   $('#date').onclick = async () => { if (await setDate([id], m.taken)) side(await api('/api/media/' + id), player) };
+  if ($('#clk')) $('#clk').onclick = async () => { if (await fixClock(id, m.camera_clock)) side(await api('/api/media/' + id), player) };
   $('#heart').onclick = () => save({ favorite: !m.favorite });
   $('#bor').onclick = () => save({ boring: !m.is_boring }); $('#show').onclick = () => showInFolder(id); $('#alb').onclick = () => addToAlbum([id]);
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };
@@ -405,7 +407,7 @@ function route() {
   scrollTo(0, 0);
   Promise.resolve(page === 'item' ? item(+id, p, me) : page === 'map' ? mapPage(p, me) : page === 'people' ? people(p, me) : page === 'setup' ? setup(p, me)
     : page === 'trips' ? trips(p, me) : page === 'trip' ? trip(+id, p, me) : page === 'events' ? events(p, me) : page === 'event' ? eventPage(+id, p, me)
-    : page === 'albums' ? albums(p, me) : page === 'album' ? albumPage(+id, p, me) : page === 'boring' ? boring(p, me) : page === 'cleanup' ? tidy(id, p, me)
+    : page === 'albums' ? albums(p, me) : page === 'album' ? albumPage(+id, p, me) : page === 'boring' ? boring(p, me) : page === 'cleanup' ? (id === 'clocks' ? clocks(p, me) : tidy(id, p, me))
     : ['landscapes', 'pets', 'food'].includes(page) ? library(p, me, { kind: { landscapes: 'landscape', pets: 'animals', food: 'food' }[page] }) : library(p, me)).catch(e => console.error(e));
 }
 $('#form').onsubmit = e => { e.preventDefault(); go('', { q: q.value.trim() }) };

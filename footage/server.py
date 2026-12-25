@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
@@ -14,8 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import cleanup, config, dates, db, index, media, models, places, sorter
-from .search import CARD, Search
+from . import cleanup, clocks, config, dates, db, index, match, media, models, places, sorter
+from .search import CARD, Search, named
 
 STATIC = Path(__file__).parent / "static"
 
@@ -107,6 +108,7 @@ def create_app(password=None, picker=None):
         if m["loc_from"]:
             src = con.execute("SELECT id, name FROM media WHERE id=?", (m["loc_from"],)).fetchone()
             m["loc_from"] = dict(src) if src else None
+        m["camera_clock"] = clocks.of_item(con, mid)
         return m
 
     @app.get("/api/media/{mid}/around")
@@ -282,14 +284,56 @@ def create_app(password=None, picker=None):
                     else:  # keep the time of day if the picture has a believable one
                         con.execute(f"UPDATE media SET taken=? + CASE WHEN {dates.TRUSTED} THEN taken - 86400*CAST(taken/86400 AS INT) ELSE 43200 END, taken_src='manual' WHERE id=?",
                                     (day // 86400 * 86400, i))
-                dates.update(con)
-                places.update(con)
-                sorter.update(con)
+                redate()
             for k, sql in sets.items():
                 if k in body:
                     con.executemany(f"UPDATE media SET {sql} WHERE id=?", [(int(bool(body[k])), i) for i in ids])
             con.commit()
         return {"count": len(ids)}
+
+    # --- Cameras with a wrong clock ---
+    @app.get("/api/clocks")
+    def clock_list(camera: str | None = None):
+        return clocks.cameras(con) if camera is None else clocks.shots(con, camera)
+
+    def redate(judge=False):
+        dates.update(con)
+        if judge:  # takes several seconds in a large library
+            match.update(con)
+        else:  # dates that the user corrected can be trusted right away
+            con.execute("UPDATE media SET match=NULL WHERE match IS NOT NULL AND (taken_src='manual' OR taken!=clock)")
+        places.update(con)
+        sorter.update(con)
+
+    @app.post("/api/clocks")
+    def clock_fix(body: dict = Body(...)):
+        """Shift a camera's pictures so that one of them gets the right time. The optional range uses the camera's own dates."""
+        m = clocks.of_item(con, int(body["id"]))
+        if not m:
+            raise HTTPException(400, "This picture has no date from a camera")
+        right = dates.parse(body.get("correct"))
+        if right is None:
+            raise HTTPException(400, "That date doesn't look right")
+        lo, hi = (dates.wall(datetime.fromisoformat(body[k])) if body.get(k) else None for k in ("start", "end"))
+        hi = hi and hi + dates.DAY  # the last day counts too
+        if (lo is not None and m["clock"] < lo) or (hi is not None and m["clock"] >= hi):
+            raise HTTPException(400, "The dates must include the picture you chose")
+        with write:
+            if lo is None and hi is None:  # replaces everything set before
+                con.execute("DELETE FROM clock_fixes WHERE camera=?", (m["key"],))
+            con.execute("INSERT INTO clock_fixes(camera, lo, hi, shift) VALUES(?,?,?,?)", (m["key"], lo, hi, right - m["clock"]))
+            con.execute("UPDATE media SET taken_src='camera' WHERE id=? AND taken_src='manual'", (body["id"],))
+            con.commit()
+            redate()
+        return {"ok": True}
+
+    @app.delete("/api/clocks/{fid}")
+    def clock_undo(fid: int):
+        with write:
+            con.execute("DELETE FROM clock_fixes WHERE id=?", (fid,))
+            con.commit()
+            redate(judge=True)
+        return {"ok": True}
 
     # --- Cleanup ---
     @app.get("/api/cleanup/{what}")
@@ -326,6 +370,23 @@ def create_app(password=None, picker=None):
                 pick = list(dict.fromkeys([ids[0], ids[n // 3], ids[2 * n // 3], ids[-1]]))
                 have = {c["id"]: c["frame"] for c in by_id(pick)}
                 out.append({**dict(t), "count": n, "covers": [have[i] for i in pick if have.get(i)]})
+        return out
+
+    @app.get("/api/named")
+    def by_name(q: str = ""):
+        """Albums, vacations, and events that match a search."""
+        year = lambda t: time.strftime("%Y %B", time.gmtime(t))
+        been = {}
+        for r in con.execute("SELECT trip, place FROM media WHERE trip IS NOT NULL AND place!='' AND missing=0 GROUP BY trip, place HAVING COUNT(*)>=3"):
+            been.setdefault(r["trip"], []).append(r["place"])
+        rows = lambda sql: con.execute(sql).fetchall()
+        texts = {"album": {r["id"]: r["name"] for r in rows("SELECT * FROM albums")},
+                 "trip": {r["id"]: " ".join([r["title"], r["area"], year(r["start"]), year(r["end"]), *been.get(r["id"], [])]) for r in rows("SELECT * FROM trips")},
+                 "event": {r["id"]: f"{r['name'] or ''} {r['kind']} {year(r['start'])}" for r in rows("SELECT * FROM events WHERE dismissed=0")}}
+        out = []
+        for kind, load in (("album", albums), ("trip", trips), ("event", events)):  # the covers take longer, so look at names first
+            hits = set(named(q, [(t, i) for i, t in texts[kind].items()]))
+            out += [{**x, "type": kind} for x in load() if x["id"] in hits] if hits else []
         return out
 
     @app.get("/api/trips/{tid}")

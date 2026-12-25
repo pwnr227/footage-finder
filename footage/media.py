@@ -77,7 +77,8 @@ def photo_meta(im: Image.Image, path, tz):
     raw = sub.get(0x9003) or sub.get(0x9004)
     if raw:
         try:
-            meta["taken"] = _sane(wall(datetime.strptime(str(raw).strip("\0 ")[:19], "%Y:%m:%d %H:%M:%S")))
+            meta["clock"] = wall(datetime.strptime(str(raw).strip("\0 ")[:19], "%Y:%m:%d %H:%M:%S"))
+            meta["taken"] = _sane(meta["clock"])
             meta["taken_src"] = "camera"
         except ValueError:
             pass
@@ -127,10 +128,10 @@ def video_meta(c, path, tz):
     local, utc = tags.get("com.apple.quicktime.creationdate"), tags.get("creation_time")
     try:
         if local:
-            meta["taken"] = _sane(wall(datetime.fromisoformat(local).replace(tzinfo=None)))
+            meta["clock"] = wall(datetime.fromisoformat(local).replace(tzinfo=None))
         elif utc:
-            meta["taken"] = _sane(wall(datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone(tz).replace(tzinfo=None)))
-        meta["taken_src"] = "camera"
+            meta["clock"] = wall(datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone(tz).replace(tzinfo=None))
+        meta["taken"], meta["taken_src"] = _sane(meta.get("clock")), "camera"
     except ValueError:
         pass
     make = tags.get("com.apple.quicktime.make", "")

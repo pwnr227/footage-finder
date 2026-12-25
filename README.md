@@ -114,3 +114,5 @@ With `offline = false`, the map loads detailed tiles from OpenStreetMap, which s
 - Camera RAW files aren't indexed.
 - Videos that your browser can't play are converted to 720p the first time that you open them.
 - Dates that come only from the file system are marked as uncertain, and those files don't get guessed locations.
+- If a camera's clock was wrong, correct one photo in **Cleanup > Wrong camera dates**, and the app shifts the rest. Files don't change.
+- Places, trips, and events borrowed from other photos need a confidence of at least 50%. The confidence comes from the time gap, similar looks, and shared people. It's an estimate.

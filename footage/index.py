@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from PIL import Image
 
-from . import cleanup, config, dates, db, media, models, places, sorter, unreal
+from . import cleanup, config, dates, db, match, media, models, places, sorter, unreal
 
 STEPS = ("scrub", "tag", "meaning", "story", "faces")
 
@@ -116,9 +116,9 @@ def _save_scrub(con, m, meta, frames):
         f.write_bytes(jpg)
         con.execute("INSERT INTO frames(media_id, t, file) VALUES(?,?,?)", (mid, t, str(f.relative_to(config.HOME))))
     con.execute("""UPDATE media SET taken=CASE WHEN taken_src='manual' THEN taken ELSE ? END,
-                   taken_src=CASE WHEN taken_src='manual' THEN taken_src ELSE ? END, file_date=?, date_version=1, camera=?, width=?, height=?, duration=?, screenshot=?,
+                   taken_src=CASE WHEN taken_src='manual' THEN taken_src ELSE ? END, file_date=?, clock=?, date_version=1, camera=?, width=?, height=?, duration=?, screenshot=?,
                    scrub=1, error=NULL WHERE id=?""",
-                (meta["taken"], meta["taken_src"], meta["file_date"], meta.get("camera"), meta["width"], meta["height"],
+                (meta["taken"], meta["taken_src"], meta["file_date"], meta.get("clock"), meta.get("camera"), meta["width"], meta["height"],
                  meta.get("duration"), meta["screenshot"], mid))
     if "lat" in meta:
         con.execute("""UPDATE media SET lat=?, lon=?, loc_src='gps', loc_from=NULL, loc_gap=NULL, place=?
@@ -277,6 +277,8 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
     db.set_state(con, "current", None)
     dates.reread(con, ZoneInfo(cfg["timezone"]) if cfg["timezone"] else None, lambda: _check_pause(con))
     dates.update(con)
+    print("Checking which photos belong together...", flush=True)
+    match.update(con)
     n = places.update(con)
     if n:
         print(f"Updated {n} locations")

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import dates, db
+from . import dates, db, match
 
 DAY = 86400
 DATA = Path(__file__).parent / "data" / "places.tsv.gz"  # towns of 5,000 or more people, from GeoNames
@@ -76,14 +76,21 @@ def update(con, gaz=None):
     times = [k["taken"] for k in known]
     changed = set()
     # A file-modified date says nothing about when the shutter fired, so skip those. Skip memes too.
-    for m in con.execute("""SELECT id, taken, taken_src, loc_src, loc_from, lat, lon, loc_rejected, screenshot, unreal, real_ok FROM media
+    for m in con.execute("""SELECT id, taken, taken_src, loc_src, loc_from, lat, lon, loc_rejected, screenshot, unreal, real_ok, match, loc_conf FROM media
                             WHERE loc_src IS NULL OR loc_src='guess'""").fetchall():
         best = None
         if m["taken"] and m["taken_src"] not in dates.WEAK and not m["loc_rejected"] and (m["real_ok"] or not (m["screenshot"] or m["unreal"])):
             best = closest(m["taken"], known, times)
-        if best and (m["loc_from"], m["lat"], m["lon"]) != (best["id"], best["lat"], best["lon"]):
-            con.execute("UPDATE media SET lat=?, lon=?, loc_src='guess', loc_from=?, loc_gap=?, place=NULL WHERE id=?",
-                        (best["lat"], best["lon"], best["id"], abs(best["taken"] - m["taken"]) / 3600, m["id"]))
+        if best:
+            gap = abs(best["taken"] - m["taken"]) / 3600
+            i = bisect.bisect(times, m["taken"])
+            both = [k for k in known[max(0, i - 1):i + 1] if abs(k["taken"] - m["taken"]) <= DAY / 2]
+            conf = match.place(m["match"], gap, len(both) < 2 or _km(*both) <= 30)
+            if conf < match.ENOUGH:
+                best = None
+        if best and (m["loc_from"], m["lat"], m["lon"], m["loc_conf"]) != (best["id"], best["lat"], best["lon"], conf):
+            con.execute("UPDATE media SET lat=?, lon=?, loc_src='guess', loc_from=?, loc_gap=?, loc_conf=?, place=NULL WHERE id=?",
+                        (best["lat"], best["lon"], best["id"], gap, conf, m["id"]))
             changed.add(m["id"])
         elif not best and m["loc_src"]:
             con.execute("UPDATE media SET lat=NULL, lon=NULL, loc_src=NULL, loc_from=NULL, loc_gap=NULL, place=NULL WHERE id=?", (m["id"],))

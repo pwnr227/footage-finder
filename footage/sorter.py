@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from . import dates, db
+from . import clocks, dates, db, match
 
 DAY = 86400
 LANDSCAPE = ["a landscape photo", "a photo of mountains", "a photo of a beach and the ocean", "a photo of a sunset", "a photo of a forest",
@@ -229,7 +229,7 @@ def update_trips(con):
         con.executemany("UPDATE media SET trip=? WHERE id=?", [(tid, r["id"]) for r in t["rows"]])
         # Pictures without a location, taken in the middle of a trip, belong to it too.
         con.execute(f"""UPDATE media SET trip=? WHERE id IN (SELECT m.id FROM media m WHERE lat IS NULL AND missing=0 AND {dates.TRUSTED}
-                        AND taken BETWEEN ? AND ? AND NOT {db.UNREAL} AND loc_rejected=0)""", (tid, t["start"], t["end"]))
+                        AND taken BETWEEN ? AND ? AND NOT {db.UNREAL} AND loc_rejected=0 AND {match.OK})""", (tid, t["start"], t["end"]))
 
 
 # --- Events -------------------------------------------------------------------------
@@ -259,16 +259,25 @@ def update_events(con):
     con.execute("UPDATE media SET event=NULL WHERE event IS NOT NULL")
     names = {r["id"]: r for r in con.execute("SELECT * FROM events WHERE name IS NOT NULL OR dismissed=1")}
     con.execute("DELETE FROM events WHERE name IS NULL AND dismissed=0")
-    rows = con.execute(f"""SELECT m.id, m.taken, m.topic FROM media m WHERE missing=0 AND kind='photo' AND taken IS NOT NULL AND {dates.TRUSTED}
+    rows = con.execute(f"""SELECT m.id, m.taken, m.topic, CASE WHEN {match.OK} THEN NULL ELSE {clocks.KEY} END AS alone FROM media m
+        WHERE missing=0 AND kind='photo' AND taken IS NOT NULL AND {dates.TRUSTED}
         AND topic IN ({','.join('?' * len(EVENTS))}) AND NOT {db.UNREAL} ORDER BY taken""", list(EVENTS)).fetchall()
-    for e in find_events(rows):
-        old = next((n for n in names.values() if n["kind"] == e["kind"] and _overlaps(e, n)), None)
-        eid = old["id"] if old else int(e["start"])
-        con.execute("INSERT OR REPLACE INTO events(id, start, end, kind, name, dismissed) VALUES(?,?,?,?,?,?)",
-                    (eid, e["start"], e["end"], e["kind"], old["name"] if old else None, old["dismissed"] if old else 0))
-        # Everything taken around then belongs to the event, not only the cake.
-        con.execute(f"""UPDATE media SET event=? WHERE id IN (SELECT m.id FROM media m WHERE missing=0 AND {dates.TRUSTED}
-                        AND taken BETWEEN ? AND ? AND NOT {db.UNREAL} AND NOT {db.BORING})""", (eid, e["start"] - 1800, e["end"] + 1800))
+    # A camera that probably has the wrong date gets its own events instead of joining the others.
+    used = set()
+    for cam in sorted({r["alone"] for r in rows}, key=lambda c: c or ""):
+        mine, args = (match.OK, ()) if cam is None else (f"NOT {match.OK} AND {clocks.KEY}=?", (cam,))
+        for e in find_events([r for r in rows if r["alone"] == cam]):
+            old = next((n for n in names.values() if n["kind"] == e["kind"] and _overlaps(e, n) and n["id"] not in used), None)
+            eid = old["id"] if old else int(e["start"])
+            while eid in used:
+                eid += 1
+            used.add(eid)
+            con.execute("INSERT OR REPLACE INTO events(id, start, end, kind, name, dismissed) VALUES(?,?,?,?,?,?)",
+                        (eid, e["start"], e["end"], e["kind"], old["name"] if old else None, old["dismissed"] if old else 0))
+            # Everything taken around then belongs to the event, not only the cake.
+            con.execute(f"""UPDATE media SET event=? WHERE id IN (SELECT m.id FROM media m WHERE missing=0 AND {dates.TRUSTED}
+                            AND taken BETWEEN ? AND ? AND NOT {db.UNREAL} AND NOT {db.BORING} AND {mine})""",
+                        (eid, e["start"] - 1800, e["end"] + 1800, *args))
 
 
 # --- Highlights ---------------------------------------------------------------------

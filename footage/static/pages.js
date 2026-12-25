@@ -107,6 +107,12 @@ async function eventPage(id, p, me) {
   const i = main.querySelector('.title input'); i.onkeydown = x => x.key === 'Enter' && i.blur(); i.onchange = async () => { await api('/api/events/' + id, { name: i.value }); toast('Saved') };
   main.querySelector('[data-no]').onclick = async () => { await api('/api/events/' + id, { dismissed: true }); location.hash = '#/events' };
 }
+function namedCards(el, rs, all) {           // albums, vacations, and events that match a search
+  if (!rs.length) return;
+  const show = all ? rs : rs.slice(0, 4), kind = { album: 'Album', trip: 'Vacation', event: 'Event' };
+  el.innerHTML = `<div class="cards">${show.map(x => cover(x.covers, `#/${x.type}/${x.id}`, x.type === 'event' ? eventName(x) : x.name || x.title, `${kind[x.type]} · ${x.start ? span(x.start, x.end) + ' · ' : ''}${plural(x.count, 'item')}`)).join('')}</div>${show.length < rs.length ? `<p><button class="link">Show all ${rs.length}</button></p>` : ''}`;
+  if (show.length < rs.length) el.querySelector('button').onclick = () => namedCards(el, rs, true);
+}
 async function albums(p, me) {
   const as = await api('/api/albums'); if (me !== run) return;
   main.innerHTML = `<p><button id="newalb" class="primary">New album</button></p>` + (as.length ? `<div class="cards">${as.map(a => cover(a.covers, '#/album/' + a.id, a.name, plural(a.count, 'item'))).join('')}</div>` : nothing('No albums yet', 'On any page with photos, choose <b>Select</b>, pick some photos, and then choose <b>Add to album</b>.'));
@@ -134,9 +140,10 @@ async function boring(p, me) {
 
 /* ---------- cleanup ---------- */
 const CLEAN = { duplicates: ['Duplicates', 'The same photo or video more than once.'], similar: ['Similar shots', 'Photos taken seconds apart that show the same thing.'], bad: ['Blurry or dark', 'Photos that look blurry, very dark, or blank.'], large: ['Large videos', 'The videos that use the most space.'] };
+const cleanTabs = what => `<p class="chips">${[...Object.entries(CLEAN).map(([k, [n]]) => [k, n]), ['clocks', 'Wrong camera dates']].map(([k, n]) => `<a class="chip ${k === what ? 'on' : ''}" href="#/cleanup/${k}">${n}</a>`).join('')}</p>`;
 async function tidy(what, p, me) {
   what = CLEAN[what] ? what : 'duplicates';
-  main.innerHTML = `<p class="chips">${Object.entries(CLEAN).map(([k, [n]]) => `<a class="chip ${k === what ? 'on' : ''}" href="#/cleanup/${k}">${n}</a>`).join('')}</p><p class="hint">${CLEAN[what][1]} <span id="sum">Looking…</span></p>
+  main.innerHTML = `${cleanTabs(what)}<p class="hint">${CLEAN[what][1]} <span id="sum">Looking…</span></p>
     <p class="hint">The app never deletes files. To delete one, choose <b>Show in folder</b>. If the folder syncs with iCloud, deleting a file there also deletes it from your phone.</p><div id="out"></div><button id="next" hidden>Show more</button>`;
   let n = 0;
   const more = async () => {
@@ -158,6 +165,57 @@ async function tidy(what, p, me) {
     }
   };
   const r0 = what === 'bad' || what === 'large' ? 60 : 25; $('#next').onclick = more; await more();
+}
+
+/* ---------- cameras with a wrong clock ---------- */
+const iso = (ts, n = 16) => new Date(ts * 1000).toISOString().slice(0, n);
+function shiftText(s) {
+  const a = Math.abs(Math.round(s / 60)), d = a / 1440 | 0, h = (a % 1440) / 60 | 0, m = a % 60;
+  const t = [d && plural(d, 'day'), h && plural(h, 'hour'), m && plural(m, 'minute')].filter(Boolean).join(', ');
+  return t ? `${t} ${s > 0 ? 'later' : 'earlier'}` : 'no change';
+}
+async function clocks(p, me) {
+  const cs = await api('/api/clocks'); if (me !== run) return;
+  const c = cs.find(c => c.key === p.get('camera'));
+  const fixes = c => c.fixes.map(f => `<li><span>${shiftText(f.shift)}<small>${f.lo == null && f.hi == null ? 'All photos' : `Camera dates ${f.lo == null ? 'up to' : `from ${when(f.lo, { dateStyle: 'medium' })}`}${f.hi == null ? '' : `${f.lo == null ? '' : ' to'} ${when(f.hi - 86400, { dateStyle: 'medium' })}`}`}</small></span><button data-undo="${f.id}">Undo</button></li>`).join('');
+  if (!c) return main.innerHTML = cleanTabs('clocks') + `<p class="hint">If a camera’s clock was wrong, all its photos are off by the same amount. Choose the camera, and then correct one photo to fix the rest.</p>` + (cs.length ? `<div class="setup"><ul>${cs.map(c => `<li><span><a class="link" href="#/cleanup/clocks?camera=${encodeURIComponent(c.key)}">${esc(c.name)}</a><small>${plural(c.count, 'item')} · ${span(c.first, c.last)}${c.fixes.length ? ' · corrected' : c.suspect ? ' · <b>dates might be wrong</b>' : ''}</small></span></li>`).join('')}</ul></div>` : nothing('No cameras yet', 'Cameras appear here after photos are added.'));
+  const all = await api('/api/clocks?camera=' + encodeURIComponent(c.key)); if (me !== run) return;
+  main.innerHTML = `${cleanTabs('clocks')}<h2 class="big">${esc(c.name)} <small>${plural(all.length, 'item')}</small></h2>${c.fixes.length ? `<div class="setup"><ul>${fixes(c)}</ul></div>` : ''}
+    <p class="hint">Choose a photo that you know the date of, such as a birthday or a holiday. These are the dates that the camera wrote.</p><div class="group" id="out"></div><button id="next" hidden>Show more</button>`;
+  main.querySelectorAll('[data-undo]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Undoing…'; await api('/api/clocks/' + b.dataset.undo, undefined, 'DELETE'); toast('Correction removed'); route() });
+  let n = 0;
+  const more = async () => {
+    const part = all.slice(n, n + 60), at = new Map(part), got = await cards(part.map(x => x[0])); if (me !== run) return;
+    n += part.length; $('#next').hidden = n >= all.length;
+    for (const x of got) {
+      const f = document.createElement('figure'), t = tile(x, 150), cap = document.createElement('figcaption'); cap.textContent = when(at.get(x.id));
+      t.addEventListener('click', async e => { e.preventDefault(); if (await fixClock(x.id, { ...c, clock: at.get(x.id) }, all)) route() });
+      f.append(t, cap); $('#out').append(f);
+    }
+  };
+  $('#next').onclick = more; await more();
+}
+async function fixClock(id, c, all) {
+  all ??= await api('/api/clocks?camera=' + encodeURIComponent(c.key));
+  const d = $('#ask'), day = iso(c.clock, 10); let saved = false;
+  d.innerHTML = `<h1>When was this photo really taken?</h1><p class="hint">The camera says ${when(c.clock)}.</p><form class="tall"><input name="t" type="datetime-local" value="${iso(c.clock)}" required aria-label="Correct date and time">
+    <label class="check"><input type="radio" name="r" value="" checked> All photos from ${esc(c.name)}</label>
+    <label class="check"><input type="radio" name="r" value="1"> Only some, by the camera’s dates</label>
+    <div class="range" hidden><input name="a" type="date" value="${day}" aria-label="First date"> to <input name="b" type="date" value="${day}" aria-label="Last date"></div>
+    <p class="hint" data-sum></p><p class="acts"><button class="primary">Correct dates</button><button type="button" data-x>Cancel</button></p></form>`;
+  const f = d.querySelector('form'), ok = f.querySelector('.primary');
+  const sum = () => {
+    const some = f.r.value === '1', lo = some && f.a.value ? Date.parse(f.a.value + 'T00:00Z') / 1000 : -Infinity, hi = some && f.b.value ? Date.parse(f.b.value + 'T00:00Z') / 1000 + 86400 : Infinity;
+    f.querySelector('.range').hidden = !some; const n = all.filter(x => x[1] >= lo && x[1] < hi).length, right = Date.parse(f.t.value + 'Z') / 1000, inside = c.clock >= lo && c.clock < hi;
+    ok.disabled = !f.t.value || !inside; f.querySelector('[data-sum]').textContent = !f.t.value ? '' : inside ? `${plural(n, 'item')}: ${shiftText(right - Math.floor(c.clock / 60) * 60)}. Your files don’t change.` : 'The dates must include the photo you chose.';
+  };
+  f.oninput = sum; sum(); d.querySelector('[data-x]').onclick = () => d.close();
+  f.onsubmit = async e => {
+    e.preventDefault(); ok.disabled = true; ok.textContent = 'Correcting…'; const some = f.r.value === '1';
+    try { await api('/api/clocks', { id, correct: f.t.value.slice(0, 16) + ':' + String(Math.floor(c.clock) % 60).padStart(2, '0'), start: some ? f.a.value : '', end: some ? f.b.value : '' }); saved = true; toast('Dates corrected'); d.close() }
+    catch { sum(); ok.textContent = 'Correct dates' }
+  };
+  return new Promise(done => { d.addEventListener('close', () => done(saved), { once: true }); d.showModal() });
 }
 
 /* ---------- places, in Setup ---------- */

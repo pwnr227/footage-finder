@@ -14,6 +14,7 @@ from . import db
 
 DAY = 86400
 VERSION = 1
+OLDEST_CAMERA = datetime(1990, 1, 1, tzinfo=timezone.utc).timestamp()
 WEAK = ("mtime", "estimate", "unknown")  # not good enough for finding trips, events, or locations
 TRUSTED = "COALESCE(taken_src,'unknown') NOT IN ('mtime','estimate','unknown')"
 BULK = 15  # this many undated files from the same day means a download or a copy
@@ -88,6 +89,8 @@ def _stem(name):
 
 def update(con):
     """Settle the files whose own data has no date. Uses only the index, so it's quick to repeat."""
+    from . import clocks
+    clocks.apply(con)
     rows = con.execute("SELECT id, folder, name, taken, taken_src, file_date FROM media WHERE missing=0 AND scrub=1").fetchall()
     known, series = {}, defaultdict(list)
     open_ = []
@@ -144,8 +147,8 @@ def reread(con, tz, check=lambda: None):
                 con.execute("UPDATE media SET file_date=? WHERE id=?", (wall(datetime.fromtimestamp(of_file(st))), r["id"]))
             else:
                 m = media.read_meta(r["path"], r["kind"], tz)
-                con.execute("UPDATE media SET taken=?, taken_src=?, file_date=?, date_version=? WHERE id=?",
-                            (m["taken"], m["taken_src"], m["file_date"], VERSION, r["id"]))
+                con.execute("UPDATE media SET taken=?, taken_src=?, file_date=?, clock=?, date_version=? WHERE id=?",
+                            (m["taken"], m["taken_src"], m["file_date"], m.get("clock"), VERSION, r["id"]))
         except Exception:  # unreadable now; keep what we have
             continue
         con.commit()

@@ -1,6 +1,7 @@
 """Search by meaning, combined with keywords, people, places, and years."""
 import re
 import threading
+import unicodedata
 
 import numpy as np
 
@@ -8,6 +9,22 @@ from . import config, db, models
 
 CARD = """m.id, m.name, m.kind, m.taken, m.duration, m.width, m.height, m.favorite, m.hidden, m.place, m.loc_src, m.unreal"""
 STOP = set("a an the of in on at with and or to my is are was i me for from by".split())
+
+
+
+def _words(text):
+    plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return re.findall(r"\w+", re.sub(r"['’]", "", plain)) or re.findall(r"\w+", (text or "").lower())
+
+
+def named(q, items):
+    """The albums, vacations, and events that contain every word of the search. items: [(text, item)]"""
+    want = [w for w in _words(q) if w not in STOP and w not in ("album", "albums", "trip", "trips", "vacation", "vacations", "event", "photos", "pictures")]
+    if not want:
+        return []
+    # The start of a word is enough while typing, but not for very short words.
+    hit = lambda w, have: any(h == w or (len(w) > 2 and h.startswith(w)) for h in have)
+    return [x for text, x in items for have in [set(_words(text))] if all(hit(w, have) for w in want)]
 
 
 class Search:
