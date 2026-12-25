@@ -22,13 +22,14 @@ function selection(on) {
 function selectBar() {
   const el = $('#selbar'); el.hidden = !selecting; if (!selecting) return;
   const n = picked.size, b = (id, t) => `<button data-do="${id}" ${n ? '' : 'disabled'}>${t}</button>`;
-  el.innerHTML = `<b>${n ? plural(n, 'item') + ' selected' : 'Select photos'}</b><button data-do="all">Select all shown</button>${b('album', 'Add to album')}${pickPage.album ? b('unalbum', 'Remove from album') : ''}${b('fav', 'Favorite')}${pickPage.boring ? b('interesting', 'Keep out of Boring') : b('boring', 'Move to Boring')}${b('hide', 'Hide')}${b('export', 'Copy to a folder')}<button data-do="done">Done</button>`;
+  el.innerHTML = `<b>${n ? plural(n, 'item') + ' selected' : 'Select photos'}</b><button data-do="all">Select all shown</button>${b('album', 'Add to album')}${pickPage.album ? b('unalbum', 'Remove from album') : ''}${b('fav', 'Favorite')}${pickPage.boring ? b('interesting', 'Keep out of Boring') : b('boring', 'Move to Boring')}${b('date', 'Set date')}${b('hide', 'Hide')}${b('export', 'Copy to a folder')}<button data-do="done">Done</button>`;
 }
 const chosen = async (changes, text) => { await api('/api/many', { ids: [...picked], ...changes }); toast(text); selection(false); route() };
 const selectActions = {
   all() { document.querySelectorAll('#main .tile[data-id]').forEach(t => { picked.add(+t.dataset.id); t.classList.add('picked') }); selectBar() },
   fav: () => chosen({ favorite: true }, 'Added to favorites'), hide: () => chosen({ hidden: true }, 'Hidden from the library'),
   boring: () => chosen({ boring: true }, 'Moved to Boring'), interesting: () => chosen({ boring: false }, 'Back in the library'),
+  async date() { if (await setDate([...picked])) { selection(false); route() } },
   album: () => addToAlbum([...picked], () => selection(false)),
   async unalbum() { await api('/api/albums/' + pickPage.album, { remove: [...picked] }); selection(false); route() },
   export: () => copyOut([...picked], 'Footage Finder photos'), done: () => selection(false),
@@ -40,11 +41,15 @@ document.addEventListener('click', e => {
   on ? picked.add(id) : picked.delete(id); document.querySelectorAll(`#main .tile[data-id="${id}"]`).forEach(x => x.classList.toggle('picked', on)); selectBar();
 }, true);
 
-const askText = (title, value = '') => new Promise(done => {
+async function setDate(ids, taken) {
+  const d = await askText(ids.length > 1 ? `When were these ${ids.length} taken?` : 'When was this taken?', taken == null ? '' : new Date(taken * 1000).toISOString().slice(0, 10), 'date'); if (!d) return false;
+  await api('/api/many', { ids, date: d }); toast('Date saved'); return true;
+}
+const askText = (title, value = '', type = 'text') => new Promise(done => {
   const d = $('#ask'); let out = null;
-  d.innerHTML = `<h1>${esc(title)}</h1><form method="dialog"><input name="n" value="${esc(value)}" aria-label="${esc(title)}" autocomplete="off"><button class="primary">OK</button></form><p><button class="link" data-x>Cancel</button></p>`;
+  d.innerHTML = `<h1>${esc(title)}</h1><form method="dialog"><input name="n" type="${type}" value="${esc(value)}" aria-label="${esc(title)}" autocomplete="off"><button class="primary">OK</button></form><p><button class="link" data-x>Cancel</button></p>`;
   d.querySelector('form').onsubmit = e => { out = e.target.n.value.trim() || null }; d.querySelector('[data-x]').onclick = () => d.close();
-  d.addEventListener('close', () => done(out), { once: true }); d.showModal(); d.querySelector('input').select();
+  d.addEventListener('close', () => done(out), { once: true }); d.showModal(); if (type === 'text') d.querySelector('input').select();
 });
 async function addToAlbum(ids, done) {
   const d = $('#ask'), as = await api('/api/albums');

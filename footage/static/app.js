@@ -172,7 +172,7 @@ function side(m, player) {
   const sec = (t, xs) => xs?.length ? `<h2>${t}</h2>${chips(xs)}` : '';
   const kw = m.tags.keyword || [];
   el.innerHTML = `<div class="head"><h1>${when(m.taken)}</h1><button id="heart" aria-label="Favorite" aria-pressed="${!!m.favorite}" style="font-size:20px;margin-left:auto;color:${m.favorite ? '#d6336c' : ''}">${m.favorite ? '♥' : '♡'}</button></div>
-    ${m.taken_src === 'mtime' ? '<div class="path">Date comes from the file, so it might be wrong.</div>' : ''}
+    <div class="path">${{ mtime: 'Date comes from the file, so it might be wrong. ', unknown: 'This file doesn’t say when it was taken. ', estimate: 'Estimated from the photos numbered before and after. ', sequence: 'Based on the photos numbered before and after. ', pair: 'Date comes from the matching photo. ', manual: 'You set this date. ', name: 'Date comes from the file name. ' }[m.taken_src] || ''}<button class="link" id="date">Change date</button></div>
     <div class="path">${esc(m.path)}</div><div class="path">${[m.camera, m.width && `${m.width} × ${m.height}`, m.duration && clock(m.duration)].filter(Boolean).map(esc).join(' · ')}</div>
     ${m.unreal ? `<p class="hint">${m.real_ok ? 'You marked this as a real photo.' : `Looks like a ${esc(m.unreal)}${autohide ? ', so it’s hidden automatically' : ''}.`} <button class="link" id="real">${m.real_ok ? 'Undo' : 'This is a real photo'}</button></p>` : ''}
     ${m.is_boring ? `<p class="hint">In Boring${m.boring && m.boring_user == null ? `: ${esc(m.boring)}` : ''}.</p>` : ''}
@@ -191,6 +191,7 @@ function side(m, player) {
   el.querySelectorAll('[data-person]').forEach(i => naming(i, +i.dataset.person, async () => side(await api('/api/media/' + id), player)));
   el.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => { await api(`/api/people/${b.dataset.hide}/hidden`, { hidden: true }); toast('Moved to Hidden people'); side(await api('/api/media/' + id), player) });
   if ($('#real')) $('#real').onclick = () => save({ real: !m.real_ok });
+  $('#date').onclick = async () => { if (await setDate([id], m.taken)) side(await api('/api/media/' + id), player) };
   $('#heart').onclick = () => save({ favorite: !m.favorite });
   $('#bor').onclick = () => save({ boring: !m.is_boring }); $('#show').onclick = () => showInFolder(id); $('#alb').onclick = () => addToAlbum([id]);
   $('#hide').onclick = async () => { await save({ hidden: !m.hidden }); toast(m.hidden ? 'Visible again' : 'Hidden from the library') };

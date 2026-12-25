@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import cleanup, config, db, index, media, models, places, sorter
+from . import cleanup, config, dates, db, index, media, models, places, sorter
 from .search import CARD, Search
 
 STATIC = Path(__file__).parent / "static"
@@ -271,7 +271,20 @@ def create_app(password=None, picker=None):
         """Change several items at once."""
         sets = {"favorite": "favorite=?", "hidden": "hidden=?", "boring": "boring_user=?", "bad_ok": "bad_ok=?", "group_ok": "group_ok=?"}
         ids = [int(i) for i in body.get("ids", [])]
+        day = None
+        if "date" in body and body["date"] and (day := dates.parse(body["date"])) is None:
+            raise HTTPException(400, "That date doesn't look right")
         with write:
+            if "date" in body:
+                for i in ids:
+                    if day is None:  # back to automatic
+                        con.execute("UPDATE media SET taken=file_date, taken_src='mtime' WHERE id=? AND taken_src='manual'", (i,))
+                    else:  # keep the time of day if the picture has a believable one
+                        con.execute(f"UPDATE media SET taken=? + CASE WHEN {dates.TRUSTED} THEN taken - 86400*CAST(taken/86400 AS INT) ELSE 43200 END, taken_src='manual' WHERE id=?",
+                                    (day // 86400 * 86400, i))
+                dates.update(con)
+                places.update(con)
+                sorter.update(con)
             for k, sql in sets.items():
                 if k in body:
                     con.executemany(f"UPDATE media SET {sql} WHERE id=?", [(int(bool(body[k])), i) for i in ids])

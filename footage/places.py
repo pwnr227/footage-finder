@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db
+from . import dates, db
 
 DAY = 86400
 DATA = Path(__file__).parent / "data" / "places.tsv.gz"  # towns of 5,000 or more people, from GeoNames
@@ -71,15 +71,15 @@ def closest(taken, known, times):
 
 def update(con, gaz=None):
     """Guess missing locations from items taken around the same time, then name places."""
-    known = con.execute("""SELECT id, taken, lat, lon FROM media
-        WHERE loc_src IN ('gps','manual') AND taken IS NOT NULL AND taken_src!='mtime' AND missing=0 ORDER BY taken""").fetchall()
+    known = con.execute(f"""SELECT id, taken, lat, lon FROM media
+        WHERE loc_src IN ('gps','manual') AND taken IS NOT NULL AND {dates.TRUSTED} AND missing=0 ORDER BY taken""").fetchall()
     times = [k["taken"] for k in known]
     changed = set()
     # A file-modified date says nothing about when the shutter fired, so skip those. Skip memes too.
     for m in con.execute("""SELECT id, taken, taken_src, loc_src, loc_from, lat, lon, loc_rejected, screenshot, unreal, real_ok FROM media
                             WHERE loc_src IS NULL OR loc_src='guess'""").fetchall():
         best = None
-        if m["taken"] and m["taken_src"] != "mtime" and not m["loc_rejected"] and (m["real_ok"] or not (m["screenshot"] or m["unreal"])):
+        if m["taken"] and m["taken_src"] not in dates.WEAK and not m["loc_rejected"] and (m["real_ok"] or not (m["screenshot"] or m["unreal"])):
             best = closest(m["taken"], known, times)
         if best and (m["loc_from"], m["lat"], m["lon"]) != (best["id"], best["lat"], best["lon"]):
             con.execute("UPDATE media SET lat=?, lon=?, loc_src='guess', loc_from=?, loc_gap=?, place=NULL WHERE id=?",

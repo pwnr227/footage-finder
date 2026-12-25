@@ -617,3 +617,87 @@ def test_pause_works_while_finding_copies(con):
     con.commit()
     with pytest.raises(index.Paused):
         cleanup.exact_copies(con, lambda: index._check_pause(con))
+
+
+def day(s):
+    from datetime import datetime
+    from footage.dates import wall
+    return wall(datetime.fromisoformat(s))
+
+
+def test_dates_from_names():
+    from footage.dates import from_name
+    assert from_name("IMG-20230513-WA0001.jpg") == day("2023-05-13 12:00")
+    assert from_name("Screenshot 2024-02-03 at 10.11.12.png") == day("2024-02-03 10:11:12")
+    assert from_name("PXL_20230513_145600123.jpg") in (day("2023-05-13 14:56"), day("2023-05-13 12:00"))
+    assert from_name("IMG_1234.HEIC") is None and from_name("20239999.jpg") is None and from_name("1620231305123.jpg") is None
+
+
+def test_dates_inside_files(tmp_path):
+    import json
+    import os
+    from PIL import Image
+    from footage import media
+    im = Image.new("RGB", (60, 40))
+    ex = Image.Exif()
+    ex[0x0132] = "2019:01:02 03:04:05"
+    im.save(tmp_path / "saved.jpg", exif=ex)
+    im.save(tmp_path / "xmp.jpg", xmp=b'<x xmlns="a" photoshop:DateCreated="2018-07-08T09:10:11"/>')
+    im.save(tmp_path / "export.jpg")
+    (tmp_path / "export.jpg.json").write_text(json.dumps({"photoTakenTime": {"timestamp": "1500000000"}}))
+    im.save(tmp_path / "plain.jpg")
+    os.utime(tmp_path / "plain.jpg", (1.4e9, 1.4e9))
+    got = {n: media.read_meta(str(tmp_path / f"{n}.jpg"), "photo", None) for n in ("saved", "xmp", "export", "plain")}
+    assert (got["saved"]["taken"], got["saved"]["taken_src"]) == (day("2019-01-02 03:04:05"), "embedded")
+    assert got["xmp"]["taken"] == day("2018-07-08 09:10:11")
+    assert got["export"]["taken_src"] == "sidecar" and abs(got["export"]["taken"] - 1.5e9) < 86400
+    assert got["plain"]["taken_src"] == "mtime" and abs(got["plain"]["taken"] - 1.4e9) < 86400
+
+
+def test_download_day_is_not_a_photo_date(con):
+    from footage import dates, places, sorter
+    from footage.server import create_app
+    now = T0 + 900 * DAY
+    lost = [add(con, f"saved{i}x.jpg", now + i, vec=[1, 0], taken_src="mtime", file_date=now + i) for i in range(20)]
+    old = add(con, "scan.jpg", T0, vec=[1, 0], taken_src="mtime", file_date=T0)
+    add(con, "IMG_1230.HEIC", T0 + 100 * DAY, vec=[1, 0])
+    between = add(con, "IMG_1235.JPG", now, vec=[1, 0], taken_src="mtime", file_date=now)
+    add(con, "IMG_1240.HEIC", T0 + 100 * DAY + 3600, vec=[1, 0])
+    live = add(con, "IMG_1230.MOV", now, kind="video", vec=[1, 0], taken_src="mtime", file_date=now)
+    wrapped = add(con, "IMG_5000.JPG", now, vec=[1, 0], taken_src="mtime", file_date=now)
+    dates.update(con)
+    got = {r["id"]: (r["taken"], r["taken_src"]) for r in con.execute("SELECT id, taken, taken_src FROM media")}
+    assert all(got[i] == (None, "unknown") for i in (*lost, wrapped)) and got[old] == (T0, "mtime")
+    assert got[between] == (T0 + 100 * DAY + 1800, "sequence") and got[live] == (T0 + 100 * DAY, "pair")
+    assert dates.update(con) == 0
+    places.update(con)
+    sorter.update(con)
+    c = local(create_app())
+    order = [i["id"] for i in c.get("/api/search").json()["items"]]
+    assert set(order[-21:]) == {*lost, wrapped}  # last, not first
+    assert c.get(f"/api/media/{lost[0]}/around").status_code == 200 and c.get(f"/api/media/{lost[0]}").json()["taken"] is None
+    assert c.post("/api/many", json={"ids": lost[:2], "date": "nonsense"}).status_code == 400
+    c.post("/api/many", json={"ids": lost[:2], "date": "2020-02-03"})
+    dates.update(con)
+    r = con.execute("SELECT taken, taken_src FROM media WHERE id=?", (lost[0],)).fetchone()
+    assert tuple(r) == (day("2020-02-03 12:00"), "manual")
+
+
+def test_old_indexes_get_new_dates(con, tmp_path, monkeypatch):
+    from PIL import Image
+    from footage import dates, media
+    ex = Image.Exif()
+    ex[0x0132] = "2019:01:02 03:04:05"
+    Image.new("RGB", (60, 40)).save(tmp_path / "saved.jpg", exif=ex)
+    i = add(con, "saved.jpg", T0, vec=[1, 0], taken_src="mtime")
+    con.execute("UPDATE media SET path=? WHERE id=?", (str(tmp_path / "saved.jpg"), i))
+    con.commit()
+    src = lambda: con.execute("SELECT taken_src FROM media WHERE id=?", (i,)).fetchone()[0]
+    monkeypatch.setattr(media, "online_only", lambda st: True)
+    dates.reread(con, None)
+    dates.update(con)
+    assert src() == "mtime"
+    monkeypatch.setattr(media, "online_only", lambda st: False)
+    dates.reread(con, None)
+    assert src() == "embedded"
+    assert dates.reread(con, None) == 0

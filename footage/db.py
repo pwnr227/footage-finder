@@ -59,7 +59,7 @@ def connect() -> sqlite3.Connection:
                           ("media", "real_ok INT DEFAULT 0"), ("media", "topic TEXT"), ("media", "boring TEXT"),
                           ("media", "boring_user INT"), ("media", "trip INT"), ("media", "event INT"), ("media", "phash INT"),
                           ("media", "sharp REAL"), ("media", "bright REAL"), ("media", "contrast REAL"), ("media", "digest BLOB"),
-                          ("media", "bad_ok INT DEFAULT 0"), ("media", "group_ok INT DEFAULT 0")):  # added after the first release
+                          ("media", "bad_ok INT DEFAULT 0"), ("media", "group_ok INT DEFAULT 0"), ("media", "file_date REAL"), ("media", "date_version INT DEFAULT 0")):  # added after the first release
         if column.split()[0] not in [r[1] for r in con.execute(f"PRAGMA table_info({table})")]:
             try:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")

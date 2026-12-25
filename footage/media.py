@@ -5,13 +5,16 @@ Library files are only ever opened for reading.
 import io
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import av
 import numpy as np
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
+
+from . import dates
+from .dates import wall
 
 register_heif_opener()
 av.logging.set_level(av.logging.PANIC)
@@ -47,30 +50,20 @@ def walk(root, report=None):
 # Times are stored as "local wall clock, encoded as if it were UTC", because most
 # cameras record local time without a zone. Same-day matching needs local days.
 
-def wall(dt: datetime) -> float:
-    return dt.replace(tzinfo=timezone.utc).timestamp()
-
-
 def _sane(ts):
     return ts if ts and wall(datetime(1990, 1, 1)) < ts < wall(datetime.now()) + 2 * 86400 else None
 
 
-def _name_time(name):
-    m = re.search(r"((?:19|20)\d\d)[-_.]?([01]\d)[-_.]?([0-3]\d)[-_. T]+(?:at )?([0-2]\d)[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)", name)
-    if m:
-        try:
-            return _sane(wall(datetime(*map(int, m.groups()))))
-        except ValueError:
-            pass
-
-
-def _finish(meta, path, tz):
+def _finish(meta, path, tz, inside=None):
     name = os.path.basename(path)
+    meta["file_date"] = wall(datetime.fromtimestamp(dates.of_file(os.stat(path)), tz).replace(tzinfo=None))
     if not meta.get("taken"):
-        meta["taken"], meta["taken_src"] = _name_time(name), "name"
-    if not meta["taken"]:
-        meta["taken"] = wall(datetime.fromtimestamp(os.path.getmtime(path), tz).replace(tzinfo=None))
-        meta["taken_src"] = "mtime"
+        for src, t in (("sidecar", dates.sidecar(path)), ("name", dates.from_name(name)), ("embedded", inside)):
+            if t:
+                meta["taken"], meta["taken_src"] = t, src
+                break
+        else:  # dates.update() decides whether this is believable
+            meta["taken"], meta["taken_src"] = meta["file_date"], "mtime"
     meta["screenshot"] = int(bool(meta.get("screenshot") or re.search(r"screen.?(shot|cast|rec)|capture d.écran", name, re.I)))
     return meta
 
@@ -99,7 +92,7 @@ def photo_meta(im: Image.Image, path, tz):
         pass
     comment = sub.get(0x9286, b"")
     meta["screenshot"] = b"Screenshot" in (comment if isinstance(comment, bytes) else str(comment).encode())
-    return _finish(meta, path, tz)
+    return _finish(meta, path, tz, dates.embedded(im.info, ex))
 
 
 def _open(path):
@@ -185,6 +178,14 @@ class Video:
             if f.time >= target - slack - 1e-3:
                 break
         return (max(0.0, last.time - self.start), last) if last else None
+
+
+def read_meta(path, kind, tz):
+    if kind == "photo":
+        with Image.open(path) as im:
+            return photo_meta(im, path, tz)
+    with Video(path) as v:
+        return video_meta(v.c, path, tz)
 
 
 def frame_at(path, kind, t=0.0, size=None) -> Image.Image:
