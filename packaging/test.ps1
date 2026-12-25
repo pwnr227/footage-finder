@@ -21,7 +21,7 @@ Remove-Item -Recurse -Force build
 $lib = "$env:USERPROFILE\Pictures\Été test"
 New-Item -ItemType Directory -Force $lib | Out-Null
 $raw = "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.22.0/skimage/data"
-foreach ($f in "astronaut.png", "coffee.png", "chelsea.png", "rocket.jpg") { Invoke-WebRequest "$raw/$f" -OutFile "$lib\$f" }
+foreach ($f in "astronaut.png", "coffee.png", "chelsea.png", "rocket.jpg") { Invoke-WebRequest "$raw/$f" -OutFile "$lib\$f" -MaximumRetryCount 8 -RetryIntervalSec 15 }
 Copy-Item "$lib\astronaut.png" "$lib\astronaut 2.png"
 & $py -c "import av,sys; from PIL import Image; im=Image.open(sys.argv[1]).convert('RGB'); o=av.open(sys.argv[2],'w'); v=o.add_stream('libx264',rate=10); v.width=v.height=512; v.pix_fmt='yuv420p'; [o.mux(v.encode(av.VideoFrame.from_image(im))) for _ in range(50)]; o.mux(v.encode(None)); o.close()" "$lib\astronaut.png" "$lib\clip.mp4"
 
