@@ -492,7 +492,15 @@ def test_pause_stops_slow_steps(con, monkeypatch):
     real = setup.subprocess.Popen
     slow = [sys.executable, "-c", "import subprocess,sys,time; subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"]
     started = []
-    monkeypatch.setattr(setup.subprocess, "Popen", lambda cmd, **kw: started.append(1) or real(slow, **{**kw, "cwd": None}))
+
+    class Fake(real):  # replaces only the app's own commands, not the one that stops them
+        def __init__(self, cmd, **kw):
+            if "footage" in cmd:
+                started.append(1)
+                cmd, kw = slow, {**kw, "cwd": None}
+            super().__init__(cmd, **kw)
+
+    monkeypatch.setattr(setup.subprocess, "Popen", Fake)
     r.start([["setup"], ["index"]])
     time.sleep(1)
     t = time.time()
