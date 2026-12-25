@@ -27,6 +27,10 @@ class Gazetteer:
         return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1)
 
     def name(self, lat, lon):
+        return self._name(round(lat, 3), round(lon, 3))  # about 100 m, so most lookups repeat
+
+    @functools.lru_cache(maxsize=50000)
+    def _name(self, lat, lon):
         """The town you'd say you were in. A big city wins over its own neighborhoods, but not over its suburbs."""
         km = 6371 * np.arccos(np.minimum(1.0, self.xyz @ self._xyz(np.array([lat, lon]))))
         i = int((km - self.reach).argmin())
@@ -87,10 +91,16 @@ def update(con, gaz=None):
     if db.get_state(con, "places_version") != VERSION:
         con.execute("UPDATE media SET place=NULL WHERE lat IS NOT NULL")
         db.set_state(con, "places_version", VERSION)
-    for m in con.execute("SELECT id, lat, lon FROM media WHERE lat IS NOT NULL AND place IS NULL").fetchall():
-        con.execute("UPDATE media SET place=? WHERE id=?", ((gaz or gazetteer()).name(m["lat"], m["lon"]) or "", m["id"]))
-        changed.add(m["id"])
+    con.commit()
+    todo = con.execute("SELECT id, lat, lon FROM media WHERE lat IS NOT NULL AND place IS NULL").fetchall()
+    for i in range(0, len(todo), 500):  # short writes, so that the app can save things in between
+        named = [((gaz or gazetteer()).name(m["lat"], m["lon"]) or "", m["id"]) for m in todo[i:i + 500]]
+        con.executemany("UPDATE media SET place=? WHERE id=?", named)
+        for _, mid in named:
+            db.refresh_words(con, mid)
+            changed.discard(mid)
+        con.commit()
     for i in changed:
         db.refresh_words(con, i)
     con.commit()
-    return len(changed)
+    return len(changed) + len(todo)

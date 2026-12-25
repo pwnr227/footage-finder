@@ -4,11 +4,12 @@ It only ever suggests. Nothing here changes, moves, or deletes a library file.
 """
 import hashlib
 import os
+import time
 
 import cv2
 import numpy as np
 
-from . import config, db
+from . import config, db, media
 
 
 def measure(path):
@@ -26,10 +27,11 @@ def measure(path):
     return h, sharp, float(g.mean()), float(g.std())
 
 
-def measure_new(con):
+def measure_new(con, check=lambda: None):
     rows = con.execute("""SELECT m.id, f.file FROM media m JOIN frames f ON f.media_id=m.id
                           WHERE m.phash IS NULL AND m.kind='photo' AND m.missing=0 AND m.scrub=1""").fetchall()
     for i in range(0, len(rows), 200):
+        check()
         out = []
         for r in rows[i:i + 200]:
             try:
@@ -53,18 +55,50 @@ def _digest(path):
     return h.digest()
 
 
-def exact_copies(con):
-    """Record a fingerprint for files that share their size with another file. Others can't be exact copies."""
-    rows = con.execute("""SELECT id, path FROM media WHERE missing=0 AND digest IS NULL AND size IN
+SAMPLE = 1 << 18
+WHOLE = 8 << 20
+DIGEST_VERSION = 2
+
+
+def _fingerprint(path, size):
+    """Identify a file without reading all of a long video: small files whole, others at 5 spots."""
+    if size <= WHOLE:
+        return _digest(path)
+    h = hashlib.sha256(str(size).encode())
+    with open(path, "rb") as f:
+        for i in range(5):
+            f.seek((size - SAMPLE) * i // 4)
+            h.update(f.read(SAMPLE))
+    return h.digest()
+
+
+def exact_copies(con, check=lambda: None):
+    """Fingerprint files that share their size with another file. Others can't be exact copies.
+
+    check() is called before each file, and can raise to stop. Files that are only in the cloud are left for later.
+    """
+    if db.get_state(con, "digest_version") != DIGEST_VERSION:
+        con.execute("UPDATE media SET digest=NULL WHERE size>?", (WHOLE,))
+        db.set_state(con, "digest_version", DIGEST_VERSION)
+        con.commit()
+    rows = con.execute("""SELECT id, name, path FROM media WHERE missing=0 AND digest IS NULL AND size IN
         (SELECT size FROM media WHERE missing=0 GROUP BY size HAVING COUNT(*)>1)""").fetchall()
+    said = time.time()
     for i, r in enumerate(rows, 1):
+        check()
         try:
-            con.execute("UPDATE media SET digest=? WHERE id=?", (_digest(r["path"]), r["id"]))
-        except OSError:
+            st = os.stat(r["path"])
+            if media.online_only(st):
+                continue
+            d = _fingerprint(r["path"], st.st_size)
+        except OSError as e:
+            print(f"Couldn't compare {r['name']}: {e.strerror or e}", flush=True)
             continue
-        if i % 20 == 0:
-            con.commit()
-    con.commit()
+        con.execute("UPDATE media SET digest=? WHERE id=?", (d, r["id"]))
+        con.commit()
+        if time.time() - said > 5:
+            said = time.time()
+            print(f"Comparing possible copies: {i} of {len(rows)}", flush=True)
     return len(rows)
 
 

@@ -563,3 +563,57 @@ def test_places_are_named_and_grouped(con):
     assert [b["why"] for b in c.get("/api/boring").json()] == ["at a place in Portland"]  # one entry, not two
     c.post("/api/places", json={"kind": None, "spots": pdx[:1]})
     assert [bool(p["mark"]) for p in towns()["Portland, Oregon, United States"]].count(True) == 1
+
+
+def test_finding_copies_never_reads_long_videos_or_cloud_files(con, tmp_path, monkeypatch):
+    from footage import cleanup, media
+    big = 200 << 20
+    names = ["a.mov", "b.mov", "c.mov", "cloud.mov"]
+    ids = []
+    for n in names:
+        with open(tmp_path / n, "wb") as f:
+            f.truncate(big)
+            if n == "c.mov":
+                f.seek(big - 10)
+                f.write(b"different")
+        i = add(con, n, kind="video")
+        con.execute("UPDATE media SET path=?, size=? WHERE id=?", (str(tmp_path / n), big, i))
+        ids.append(i)
+    con.commit()
+    read = []
+    real_open = open
+
+    def counting(path, mode="r", *a, **k):
+        f = real_open(path, mode, *a, **k)
+        if str(path).endswith(".mov"):
+            read.append(str(path))
+            inner = f.read
+            class F:
+                def __enter__(s): return s
+                def __exit__(s, *x): f.close()
+                def seek(s, n): return f.seek(n)
+                def read(s, n=-1):
+                    b = inner(n)
+                    read.append(len(b))
+                    return b
+            return F()
+        return f
+
+    monkeypatch.setattr("builtins.open", counting)
+    monkeypatch.setattr(media, "online_only", lambda st: st.st_ino == (tmp_path / "cloud.mov").stat().st_ino)
+    cleanup.exact_copies(con)
+    monkeypatch.undo()
+    assert sum(x for x in read if isinstance(x, int)) < 10 << 20 and not any("cloud" in str(x) for x in read)
+    d = dict(con.execute("SELECT id, digest FROM media").fetchall())
+    assert d[ids[0]] == d[ids[1]] != d[ids[2]] and d[ids[3]] is None
+
+
+def test_pause_works_while_finding_copies(con):
+    from footage import cleanup, db, index
+    for n in "ab":
+        i = add(con, n + ".jpg")
+        con.execute("UPDATE media SET size=5 WHERE id=?", (i,))
+    db.set_state(con, "stop", True)
+    con.commit()
+    with pytest.raises(index.Paused):
+        cleanup.exact_copies(con, lambda: index._check_pause(con))

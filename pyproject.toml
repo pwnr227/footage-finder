@@ -1,6 +1,6 @@
 [project]
 name = "footage-finder"
-version = "0.6.1"
+version = "0.6.2"
 description = "Local AI search for a large photo and video library"
 requires-python = ">=3.11"
 dependencies = [

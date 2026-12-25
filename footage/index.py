@@ -280,9 +280,12 @@ def _run(con, cfg, roots, steps, redo, limit, retry):
     if sorter.pending(con):
         print("Sorting...", flush=True)
         sorter.label_topics(con, lambda: sorter.Topics(models.Siglip(cfg["siglip"], text_only=True).texts))
-    print("Looking for copies and blurry photos...", flush=True)
-    cleanup.measure_new(con)
-    cleanup.exact_copies(con)
+    check = lambda: _check_pause(con)
+    print("Checking for blurry photos...", flush=True)
+    cleanup.measure_new(con, check)
+    print("Looking for copies...", flush=True)
+    cleanup.exact_copies(con, check)
+    print("Sorting into vacations, events, and other tabs...", flush=True)
     sorter.update(con)
     if "story" in steps and cfg["story"]:
         _story_pass(con, cfg, limit)
