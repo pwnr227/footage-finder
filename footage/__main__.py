@@ -67,14 +67,14 @@ def main():
         print(f"Open http://{'localhost' if a.host in ('127.0.0.1', '0.0.0.0') else a.host}:{a.port}")
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
     elif a.cmd == "setup":
-        from . import db, models, places
+        from . import db, models
         if a.gpu:
             sys.exit(0 if gpu.install(a.keep) else 1)
         if a.captions:
             models.Story(cfg).pull()
             return
         for what, get in (("search model", lambda: models.Siglip(cfg["siglip"])), ("audio models", lambda: models.Ears(cfg)),
-                          ("face models", models.Faces), ("place names", places.Gazetteer)):
+                          ("face models", models.Faces)):
             print(f"Getting the {what}...", flush=True)
             get()
         con = db.connect()

@@ -364,7 +364,7 @@ def test_vacations(con):
     assert c.get("/api/trips").json()[0]["title"] == "Honeymoon"
     c.post(f"/api/trips/{ts[0]['id']}", json={"dismissed": True})
     assert c.get("/api/trips").json() == []
-    c.post("/api/places", json={"kind": "home", "lat": 37.1, "lon": -8.67})  # now home is in Portugal
+    c.post("/api/places", json={"kind": "home", "spots": [{"lat": 37.1, "lon": -8.67}]})  # now home is in Portugal
     assert {t["area"] for t in c.get("/api/trips").json()} >= {"Oregon"} or c.get("/api/trips").json()
 
 
@@ -386,7 +386,10 @@ def test_boring_rules(con):
     c = local(app)
     ids = lambda **kw: {i["id"] for i in c.get("/api/search", params=kw).json()["items"]}
     assert ids(kind="boring") == {receipt} and ids() == {loved, friend, desk, party}
-    c.post("/api/places", json={"kind": "boring", "name": "the office", "lat": 45.5, "lon": -122.6})
+    c.post("/api/places", json={"kind": "boring", "spots": [{"lat": 45.5, "lon": -122.6}]})
+    spot = next(p for t in c.get("/api/places").json()["towns"] for p in t["spots"])
+    assert spot["mark"]["name"] == "a place in Portland"
+    c.post(f"/api/places/{spot['mark']['id']}", json={"name": "the office"})
     assert ids(kind="boring") == {receipt, desk} and ids(kind="boring", why="at the office") == {desk}
     assert receipt not in ids(q="paper")
     c.post("/api/setup/switch", json={"boring_in_search": True})
@@ -540,3 +543,23 @@ def test_log_has_times(tmp_path):
     Runner()._copy(iter(["Scan: 1 new\n", "\n", "x 10%|#\n", "x 11%|#\n", "bos_token_id\n", "Finished.\n"]), out)
     lines = out.getvalue().splitlines()
     assert len(lines) == 3 and all(re.match(r"\d\d:\d\d:\d\d  \S", l) for l in lines)
+
+
+def test_places_are_named_and_grouped(con):
+    from footage import places
+    from footage.server import create_app
+    for k, (lat, lon) in enumerate(((45.52, -122.68), (45.50, -122.65), (38.71, -9.14))):  # two spots in Portland, one in Lisbon
+        for i in range(6):
+            add(con, f"{k}-{i}.jpg", T0 + i * DAY + 40000, lat=lat, lon=lon, loc_src="gps", vec=[1, 0])
+    assert places.pending(con)
+    c = local(create_app())
+    towns = lambda: {t["name"]: t["spots"] for t in c.get("/api/places").json()["towns"]}
+    assert {k: len(v) for k, v in towns().items()} == {"Portland, Oregon, United States": 2, "Lisbon, Portugal": 1}  # named before indexing finishes
+    places.update(con)
+    assert not places.pending(con) and con.execute("SELECT COUNT(DISTINCT place) FROM media").fetchone()[0] == 2
+    pdx = towns()["Portland, Oregon, United States"]
+    c.post("/api/places", json={"kind": "boring", "spots": pdx})
+    assert [p["mark"]["kind"] for p in towns()["Portland, Oregon, United States"]] == ["boring", "boring"]
+    assert [b["why"] for b in c.get("/api/boring").json()] == ["at a place in Portland"]  # one entry, not two
+    c.post("/api/places", json={"kind": None, "spots": pdx[:1]})
+    assert [bool(p["mark"]) for p in towns()["Portland, Oregon, United States"]].count(True) == 1

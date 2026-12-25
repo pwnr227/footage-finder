@@ -29,11 +29,12 @@ def create_app(password=None, picker=None):
     def warm_up():  # load the search model early, so that the first search is quick
         if db.get_state(con, "siglip"):
             find.query("warm up")
-            if not index.is_running() and (sorter.pending(con) or cleanup.measure_new(con) or not db.get_state(con, "sorted_once")):
+            if not index.is_running() and (sorter.pending(con) or places.pending(con) or cleanup.measure_new(con) or not db.get_state(con, "sorted_once")):
                 # An index from an earlier version: sort it now, without analyzing anything again.
                 with write:
                     sorter.label_topics(con, lambda: sorter.Topics(find.embed_all))
                     db.set_state(con, "sorted_once", True)
+                    places.update(con)
                     sorter.update(con)
 
     app.state.warm_up = warm_up
@@ -346,31 +347,49 @@ def create_app(password=None, picker=None):
 
     @app.get("/api/places")
     def spots():
-        out = sorter.frequent_places(con)
-        for p in out:
+        """Often-used spots, grouped by town, with what each one is marked as."""
+        found = sorter.frequent_places(con)
+        marks = [{**s, "kind": k} for k in ("home", "boring") for s in sorter.marked(con, k)]
+        for p in found:
             p["covers"] = [c["frame"] for c in by_id(p.pop("samples")) if c["frame"]]
-        return {"frequent": out, "home": sorter.marked(con, "home"), "boring": sorter.marked(con, "boring"),
+            p["town"] = places.gazetteer().name(p["lat"], p["lon"]) or f"{p['lat']:.2f}, {p['lon']:.2f}"
+            near = [m for m in marks if sorter.km(p["lat"], p["lon"], m["lat"], m["lon"]) < sorter.PLACE_KM]
+            p["mark"] = min(near, key=lambda m: float(sorter.km(p["lat"], p["lon"], m["lat"], m["lon"])), default=None)
+        listed = {p["mark"]["id"] for p in found if p["mark"]}
+        for m in marks:
+            if m["id"] not in listed:
+                found.append({"lat": m["lat"], "lon": m["lon"], "items": 0, "days": 0, "workday": False, "covers": [], "mark": m,
+                              "town": places.gazetteer().name(m["lat"], m["lon"]) or m["name"]})
+        towns = {}
+        for p in found:
+            towns.setdefault(p["town"], []).append(p)
+        return {"towns": [{"name": t, "spots": ps} for t, ps in towns.items()], "home_marked": any(m["kind"] == "home" for m in marks),
                 "home_guess": db.get_state(con, "home_guess")}
 
     @app.post("/api/places")
     def mark(body: dict = Body(...)):
+        """Mark one or more spots. Names are filled in, so nobody has to type them."""
         kind = body.get("kind")
-        if kind not in ("home", "boring"):
+        if kind not in ("home", "boring", None):
             raise HTTPException(400, "Unknown kind of place")
-        lat, lon = float(body["lat"]), float(body["lon"])
-        name = str(body.get("name") or "").strip()[:60] or ("home" if kind == "home" else "work")
         with write:
-            for s in sorter.marked(con, "home") + sorter.marked(con, "boring"):
-                if sorter.km(lat, lon, s["lat"], s["lon"]) < sorter.PLACE_KM:
-                    con.execute("DELETE FROM spots WHERE id=?", (s["id"],))
-            con.execute("INSERT INTO spots(kind, name, lat, lon) VALUES(?,?,?,?)", (kind, name, lat, lon))
+            for p in body["spots"]:
+                lat, lon = float(p["lat"]), float(p["lon"])
+                for s in sorter.marked(con, "home") + sorter.marked(con, "boring"):
+                    if sorter.km(lat, lon, s["lat"], s["lon"]) < sorter.PLACE_KM:
+                        con.execute("DELETE FROM spots WHERE id=?", (s["id"],))
+                if kind:
+                    town = sorter.split(places.gazetteer().name(lat, lon))[0]
+                    con.execute("INSERT INTO spots(kind, name, lat, lon) VALUES(?,?,?,?)",
+                                (kind, "home" if kind == "home" else f"a place in {town}" if town else "a boring place", lat, lon))
             sorter.update(con)
         return {}
 
-    @app.delete("/api/places/{sid}")
-    def unmark(sid: int):
+    @app.post("/api/places/{sid}")
+    def rename_place(sid: int, body: dict = Body(...)):
+        name = str(body.get("name") or "").strip()[:60]
         with write:
-            con.execute("DELETE FROM spots WHERE id=?", (sid,))
+            con.execute("UPDATE spots SET name=? WHERE id=? AND ?!=''", (name, sid, name))
             sorter.update(con)
         return {}
 

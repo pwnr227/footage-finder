@@ -44,7 +44,7 @@ OTHER = ["a photo of a person", "a photo of friends or family", "a photo of chil
 MARGIN = {"landscape": 0.005, "animals": 0.0, "food": 0.005, "event": 0.015, "boring": 0.015}
 
 TRIP_KM, TRIP_GAP, TRIP_DAYS, TRIP_ITEMS = 80, 4 * DAY, 2, 5
-PLACE_KM = 0.3
+PLACE_KM = 0.5  # phones drift, and offices and campuses are large
 
 
 class Topics:
@@ -88,7 +88,7 @@ def km(lat, lon, lats, lons):
     return 12742 * np.arcsin(np.sqrt(np.minimum(1, h)))
 
 
-def frequent_places(con, limit=12):
+def frequent_places(con, limit=20):
     """Spots with the most photos, so that home and work can be marked without a street map."""
     rows = con.execute("""SELECT id, lat, lon, taken, place FROM media WHERE missing=0 AND loc_src IN ('gps','manual')
                           AND taken IS NOT NULL""").fetchall()
@@ -111,7 +111,7 @@ def frequent_places(con, limit=12):
         work = float(np.mean(((day + 3) % 7 < 5) & (hour >= 8) & (hour < 18)))
         pick = [rows[i]["id"] for i in idx[np.linspace(0, len(idx) - 1, min(4, len(idx))).astype(int)]]
         out.append({"lat": c[0], "lon": c[1], "items": len(idx), "days": len(set(day.tolist())), "place": rows[idx[0]]["place"],
-                    "workday": work > .7, "samples": pick})
+                    "workday": work > .8, "samples": pick})
     return sorted(out, key=lambda p: -p["days"])[:limit]
 
 

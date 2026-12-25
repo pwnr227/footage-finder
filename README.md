@@ -100,7 +100,8 @@ With 24 GB of video memory, you can use `qwen3-vl:8b-instruct` instead. Settings
 `offline = true` is the default. In this mode:
 
 - Only this computer can open the app, unless you use `--host` and a password.
-- The app doesn't download anything except in `footage setup`.
+- The app doesn't download anything except in `footage setup`. Town names come from a list inside the app
+  ([GeoNames](https://www.geonames.org/), CC BY 4.0).
 - The map uses built-in country outlines, and the browser is told to refuse connections to other sites.
 - Ollama on another computer and Ollama cloud models are refused.
 - AI apps can't connect. `allow_mcp = true` changes that. **If the AI app uses a cloud model, such as Claude, the frames

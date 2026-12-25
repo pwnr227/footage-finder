@@ -119,8 +119,9 @@ def _save_scrub(con, m, meta, frames):
                 (meta["taken"], meta["taken_src"], meta.get("camera"), meta["width"], meta["height"],
                  meta.get("duration"), meta["screenshot"], mid))
     if "lat" in meta:
-        con.execute("""UPDATE media SET lat=?, lon=?, loc_src='gps', loc_from=NULL, loc_gap=NULL, place=NULL
-                       WHERE id=? AND loc_src IS NOT 'manual'""", (meta["lat"], meta["lon"], mid))
+        con.execute("""UPDATE media SET lat=?, lon=?, loc_src='gps', loc_from=NULL, loc_gap=NULL, place=?
+                       WHERE id=? AND loc_src IS NOT 'manual'""",
+                    (meta["lat"], meta["lon"], places.gazetteer().name(meta["lat"], meta["lon"]) or "", mid))
 
 
 def load_frames(con, mid):

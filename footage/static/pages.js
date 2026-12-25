@@ -158,13 +158,20 @@ async function tidy(what, p, me) {
 /* ---------- places, in Setup ---------- */
 async function placesPanel(el, me) {
   const r = await api('/api/places'); if (me !== run) return;
-  const marks = [...r.home.map(x => ({ ...x, t: 'Home' })), ...r.boring.map(x => ({ ...x, t: 'Boring place' }))];
-  el.innerHTML = `<p class="hint">${r.home.length ? '' : r.home_guess ? `The app thinks home is near <b>${esc(r.home_guess)}</b>. If that’s wrong, vacations will be too, so mark your home below. ` : ''}Mark your office, and most pictures taken there move to Boring.</p>
-    ${marks.length ? `<ul>${marks.map(x => `<li><span><b>${esc(x.name)}</b><small>${x.t}</small></span><button data-rm="${x.id}">Remove</button></li>`).join('')}</ul>` : ''}
-    <h2>Where you take the most photos</h2>${r.frequent.length ? '' : '<p class="hint">Places appear here after photos with a location are indexed.</p>'}
-    <ul>${r.frequent.map((x, i) => `<li><span class="spot">${x.covers.map(f => `<img alt="" loading="lazy" src="/thumb/${f}">`).join('')}</span><span><b>${esc(x.place || 'Unknown place')}</b><small>${plural(x.items, 'item')} on ${plural(x.days, 'day')}${x.workday ? '. Mostly during working hours' : ''}</small></span><button data-h="${i}">Home</button><button data-b="${i}">Boring</button></li>`).join('')}</ul>`;
-  const mark = async (x, kind, name) => { await api('/api/places', { kind, name, lat: x.lat, lon: x.lon }); toast('Saved'); placesPanel(el, me) };
-  el.querySelectorAll('[data-h]').forEach(b => b.onclick = () => mark(r.frequent[b.dataset.h], 'home', 'home'));
-  el.querySelectorAll('[data-b]').forEach(b => b.onclick = async () => { const n = await askText('What should this place be called?', 'the office'); if (n) mark(r.frequent[b.dataset.b], 'boring', n) });
-  el.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { await api('/api/places/' + b.dataset.rm, undefined, 'DELETE'); placesPanel(el, me) });
+  const all = r.towns.flatMap(t => t.spots), work = all.filter(x => x.workday && !x.mark && x.days >= 8), open = el.querySelector('[data-more]')?.hidden;
+  const row = x => `<li class="${x.mark ? 'marked' : ''}"><span class="spot">${x.covers.map(f => `<img alt="" loading="lazy" src="/thumb/${f}">`).join('')}</span>
+    <span>${x.mark?.kind === 'boring' ? `<button class="link" data-name="${x.mark.id}" title="Rename">${esc(cap(x.mark.name))}</button>` : x.mark ? '<b>Home</b>' : ''}<small>${x.items ? `${plural(x.items, 'item')} on ${plural(x.days, 'day')}${x.workday ? ' · mostly working hours' : ''}` : 'Few photos here'}</small></span>
+    <span class="switch">${[['home', 'Home'], ['boring', 'Boring']].map(([k, n]) => `<button data-i="${all.indexOf(x)}" data-k="${k}" class="${x.mark?.kind === k ? 'on' : ''}" aria-pressed="${x.mark?.kind === k}">${n}</button>`).join('')}</span></li>`;
+  const towns = r.towns.map((t, i) => `<div class="town" ${i > 3 && !open && !t.spots.some(x => x.mark) ? 'hidden' : ''}><h2>${esc(t.name)}</h2><ul>${t.spots.map(row).join('')}</ul></div>`), hid = towns.filter(t => t.includes('" hidden')).length;
+  el.innerHTML = `<p class="hint">Turn on <b>Boring</b> for your office, and most pictures taken there move to the Boring tab. ${r.home_marked ? '' : r.home_guess ? `Home seems to be near <b>${esc(r.home_guess)}</b>. If that’s wrong, turn on <b>Home</b> for the right place.` : ''}</p>
+    ${work.length ? `<p class="suggest"><span>${plural(work.length, 'place looks', 'places look')} like work.</span><button class="primary" data-work>Mark ${work.length === 1 ? 'it' : 'them'} as Boring</button></p>` : ''}
+    ${all.length ? towns.join('') : '<p class="hint">Places appear here after photos with a location are indexed.</p>'}${hid ? `<button class="link" data-more>Show ${plural(hid, 'more town')}</button>` : '<span data-more hidden></span>'}`;
+  const mark = async (spots, kind) => {
+    el.querySelectorAll('button').forEach(b => b.disabled = true);
+    try { await api('/api/places', { kind, spots: spots.map(x => ({ lat: x.lat, lon: x.lon })) }); toast(kind ? 'Saved' : 'Removed') } finally { await placesPanel(el, me) }
+  };
+  el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const x = all[b.dataset.i]; mark([x], x.mark?.kind === b.dataset.k ? null : b.dataset.k) });
+  el.querySelectorAll('[data-name]').forEach(b => b.onclick = async () => { const n = await askText('Rename this place', b.textContent); if (n) { await api('/api/places/' + b.dataset.name, { name: n }); placesPanel(el, me) } });
+  if (work.length) el.querySelector('[data-work]').onclick = () => mark(work, 'boring');
+  if (hid) el.querySelector('[data-more]').onclick = e => { el.querySelectorAll('.town').forEach(t => t.hidden = false); e.target.hidden = true };
 }
